@@ -1,0 +1,112 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"syscall"
+	"time"
+
+	"etl-flow/internal/app"
+	"etl-flow/internal/config"
+	"etl-flow/internal/license"
+	"etl-flow/internal/web"
+
+	"github.com/gin-gonic/gin"
+	"github.com/rs/zerolog"
+)
+
+func main() {
+	exePath, _ := os.Executable()
+	rootDir := filepath.Dir(exePath)
+
+	cfg := config.DefaultConfig()
+	if err := config.LoadFromFile(filepath.Join(rootDir, "config", "config.json"), cfg); err != nil {
+	}
+
+	logFile, _ := os.OpenFile(filepath.Join(rootDir, "data", "logs", "app.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
+	if logFile != nil {
+		defer logFile.Close()
+	}
+
+	var writers []io.Writer
+	writers = append(writers, zerolog.ConsoleWriter{Out: os.Stdout, TimeFormat: "2006-01-02 15:04:05"})
+	if logFile != nil {
+		writers = append(writers, logFile)
+	}
+	multi := zerolog.MultiLevelWriter(writers...)
+	log := zerolog.New(multi).With().Timestamp().Logger()
+
+	licenseDir := filepath.Join(os.Getenv("ProgramData"), "ETLFlow")
+	os.MkdirAll(licenseDir, 0755)
+
+	ls := license.NewStore(licenseDir)
+	lic, licErr := ls.Load()
+
+	ginMode := gin.ReleaseMode
+	if cfg.Debug {
+		ginMode = gin.DebugMode
+	}
+	gin.SetMode(ginMode)
+
+	r := gin.New()
+	r.Use(gin.Recovery())
+
+	r.Use(func(c *gin.Context) {
+		c.Header("Access-Control-Allow-Origin", "*")
+		c.Header("Access-Control-Allow-Methods", "GET,POST,PUT,DELETE,OPTIONS")
+		c.Header("Access-Control-Allow-Headers", "Content-Type,Authorization")
+		if c.Request.Method == "OPTIONS" {
+			c.AbortWithStatus(204)
+			return
+		}
+		c.Next()
+	})
+
+	app.RegisterRoutes(r, cfg, ls, lic, licErr, log)
+
+	addr := fmt.Sprintf("127.0.0.1:%d", cfg.Port)
+	listener, err := net.Listen("tcp", addr)
+	if err != nil {
+		var opErr *net.OpError
+		if errors.As(err, &opErr) && opErr.Err != nil {
+			log.Fatal().Err(err).Str("addr", addr).Msg("端口被占用，请确保没有其他实例在运行")
+		}
+		log.Fatal().Err(err).Msg("无法监听端口")
+	}
+
+	web.ServeFrontend(r, rootDir)
+
+	log.Info().Str("addr", addr).Msg("ETL Flow 服务启动")
+
+	srv := &http.Server{
+		Handler: r,
+	}
+
+	quit := make(chan os.Signal, 1)
+	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
+
+	go func() {
+		if err := srv.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			log.Fatal().Err(err).Msg("服务异常退出")
+		}
+	}()
+
+	<-quit
+	log.Info().Msg("正在关闭服务...")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	if err := srv.Shutdown(ctx); err != nil {
+		log.Error().Err(err).Msg("关闭服务超时")
+	}
+
+	log.Info().Msg("服务已关闭")
+}
