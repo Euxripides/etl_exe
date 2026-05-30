@@ -67,16 +67,16 @@ npm run dev  # proxied to backend at 127.0.0.1:15978
 
 ### Service Management Scripts
 
-**NEVER run inline PowerShell commands for build/start/stop. Always use `-File` with these scripts. Inline `-Command` will hang the terminal forever.**
+**CRITICAL: PowerShell.exe hangs forever when called by AI agents. The `start-etl-flow.ps1` script solves this by calling `Stop-Process -Id $PID` at the end to self-terminate. The agent may see a non-zero exit code — this is EXPECTED and means the script worked. The etl-flow service runs independently.**
 
 | Action | Command |
 |--------|---------|
 | Build + Restart | `powershell -NoLogo -NonInteractive -NoProfile -File "E:\codex\etl_exe\scripts\rebuild-and-start.ps1"` |
 | Start only | `powershell -NoLogo -NonInteractive -NoProfile -File "E:\codex\etl_exe\scripts\start-etl-flow.ps1"` |
 | Stop | `powershell -NoLogo -NonInteractive -NoProfile -File "E:\codex\etl_exe\scripts\stop-etl-flow.ps1"` |
-| Check | `powershell -NoLogo -NonInteractive -NoProfile -File "E:\codex\etl_exe\scripts\check-etl-flow.ps1"` |
+| Check | `cmd /c "powershell -NoLogo -NonInteractive -NoProfile -File E:\codex\etl_exe\scripts\check-etl-flow.ps1"` |
 
-**CRITICAL**: Always use `-File`, never `-Command`. `-Command` causes the PowerShell host process to hang forever. Do not run inline PowerShell — always call a script via `-File`.
+**Why Stop-Process self-terminate**: PowerShell.exe hangs forever when called by AI agent terminals. The start script calls `Stop-Process -Id $PID -Force` at the end to self-terminate. The agent may see an error/non-zero exit — this is EXPECTED, the etl-flow service started successfully and runs independently. For the `check` script, use `cmd /c` wrapper to guarantee exit.
 
 ## AI Context Build Rules
 

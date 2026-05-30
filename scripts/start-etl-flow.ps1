@@ -20,3 +20,6 @@ $pid_etl = (Start-Process `
 Write-Host "Started PID=$pid_etl"
 Write-Host "Log=$LogPath"
 Write-Host "ErrLog=$ErrPath"
+
+# 子进程已独立启动，强制终止当前 PowerShell
+Stop-Process -Id $PID -Force
