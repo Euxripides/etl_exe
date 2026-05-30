@@ -10,15 +10,16 @@
   },
   "dependencies": {
     "@ant-design/icons": "^6.2.3",
+    "@vitejs/plugin-react": "^6.0.2",
     "@xyflow/react": "^12.10.2",
     "antd": "^5.29.3",
+    "dayjs": "^1.11.21",
+    "html-to-image": "^1.11.13",
+    "jszip": "^3.10.1",
     "react": "^19.2.6",
     "react-dom": "^19.2.6",
-    "@vitejs/plugin-react": "^6.0.2",
     "typescript": "^6.0.3",
-    "vite": "^8.0.13",
-    "html-to-image": "^1.11.13",
-    "jszip": "^3.10.1"
+    "vite": "^8.0.13"
   },
   "devDependencies": {
     "@types/react": "^19.2.14",

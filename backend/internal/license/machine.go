@@ -1,12 +1,18 @@
 package license
 
 import (
+	"context"
 	"crypto/sha256"
 	"fmt"
 	"os"
 	"os/exec"
 	"sort"
 	"strings"
+	"time"
+)
+
+var (
+	cmdTimeout = 10 * time.Second
 )
 
 func CollectHardwareInfo() HardwareSnapshot {
@@ -29,8 +35,14 @@ func hashField(s string) string {
 	return fmt.Sprintf("%x", h)
 }
 
+func execWithTimeout(name string, arg ...string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), cmdTimeout)
+	defer cancel()
+	return exec.CommandContext(ctx, name, arg...).Output()
+}
+
 func getBIOSUUID() string {
-	out, err := exec.Command("wmic", "csproduct", "get", "uuid").Output()
+	out, err := execWithTimeout("wmic", "csproduct", "get", "uuid")
 	if err != nil {
 		return ""
 	}
@@ -42,7 +54,7 @@ func getBIOSUUID() string {
 }
 
 func getBoardSerial() string {
-	out, err := exec.Command("wmic", "baseboard", "get", "serialnumber").Output()
+	out, err := execWithTimeout("wmic", "baseboard", "get", "serialnumber")
 	if err != nil {
 		return ""
 	}
@@ -54,7 +66,7 @@ func getBoardSerial() string {
 }
 
 func getDiskSerial() string {
-	out, err := exec.Command("wmic", "diskdrive", "get", "serialnumber").Output()
+	out, err := execWithTimeout("wmic", "diskdrive", "get", "serialnumber")
 	if err != nil {
 		return ""
 	}
@@ -66,7 +78,7 @@ func getDiskSerial() string {
 }
 
 func getCPUID() string {
-	out, err := exec.Command("wmic", "cpu", "get", "processorid").Output()
+	out, err := execWithTimeout("wmic", "cpu", "get", "processorid")
 	if err != nil {
 		return ""
 	}
@@ -80,7 +92,7 @@ func getCPUID() string {
 func getMachineGUID() string {
 	data, err := os.ReadFile(`C:\Windows\System32\config\system-profile\AppData\Local\Microsoft\Windows\SystemProfile\SystemProfile.xml`)
 	if err != nil {
-		out, err := exec.Command("reg", "query", "HKLM\\SOFTWARE\\Microsoft\\Cryptography", "/v", "MachineGuid").Output()
+		out, err := execWithTimeout("reg", "query", "HKLM\\SOFTWARE\\Microsoft\\Cryptography", "/v", "MachineGuid")
 		if err != nil {
 			return ""
 		}
@@ -98,7 +110,7 @@ func getMachineGUID() string {
 }
 
 func getMACAddresses() []string {
-	out, err := exec.Command("getmac", "/FO", "CSV", "/NH").Output()
+	out, err := execWithTimeout("getmac", "/FO", "CSV", "/NH")
 	if err != nil {
 		return nil
 	}

@@ -1,0 +1,23 @@
+{
+  "tests": [
+    {
+      "step": "find_build_button",
+      "status": "not_found"
+    },
+    {
+      "step": "flow_area_size",
+      "status": "pass",
+      "size": {
+        "x": 0.800000011920929,
+        "y": 134.40000915527344,
+        "width": 908.4000121951103,
+        "height": 660.0000152587891
+      }
+    }
+  ],
+  "apiCalls": [],
+  "flowAreaSize": {
+    "width": 908.4000121951103,
+    "height": 660.0000152587891
+  }
+}

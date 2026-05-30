@@ -6,13 +6,19 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 )
 
 const LicenseFileName = "license.dat"
 
+const machineIDCacheDuration = 10 * time.Minute
+
 type Store struct {
-	Dir string
+	Dir            string
+	mu             sync.RWMutex
+	machineIDCache string
+	machineIDTime  time.Time
 }
 
 func NewStore(dir string) *Store {
@@ -71,9 +77,29 @@ func (s *Store) Delete() error {
 	return nil
 }
 
+func (s *Store) cachedMachineID() string {
+	s.mu.RLock()
+	cached := s.machineIDCache
+	cachedTime := s.machineIDTime
+	s.mu.RUnlock()
+
+	if cached != "" && time.Since(cachedTime) < machineIDCacheDuration {
+		return cached
+	}
+
+	id := GenerateMachineID()
+
+	s.mu.Lock()
+	s.machineIDCache = id
+	s.machineIDTime = time.Now()
+	s.mu.Unlock()
+
+	return id
+}
+
 func (s *Store) Status(lic *LocalLicense) *LicenseStatus {
 	status := &LicenseStatus{
-		MachineCode: GenerateMachineID(),
+		MachineCode: s.cachedMachineID(),
 	}
 
 	if lic == nil {

@@ -1,0 +1,76 @@
+{
+  "timestamp": "2026-05-29T15:03:19.808Z",
+  "totalButtons": 5,
+  "successCount": 0,
+  "noEffectCount": 1,
+  "errorCount": 0,
+  "noEffectButtons": [
+    {
+      "text": "数据导入",
+      "selector": "button:nth-of-type(12), [role=\"button\"]:nth-of-type(12)"
+    }
+  ],
+  "failedButtons": [],
+  "allResults": [
+    {
+      "text": "开\n关",
+      "selector": "button:nth-of-type(3), [role=\"button\"]:nth-of-type(3)",
+      "beforeUrl": "http://127.0.0.1:15978/",
+      "afterUrl": "http://127.0.0.1:15978/",
+      "domChanged": false,
+      "modalAppeared": false,
+      "newNetworkRequests": 0,
+      "consoleErrors": [],
+      "status": "CLICK_SKIPPED",
+      "screenshot": "05_btn_0_after.png"
+    },
+    {
+      "text": "开\n关",
+      "selector": "button:nth-of-type(4), [role=\"button\"]:nth-of-type(4)",
+      "beforeUrl": "http://127.0.0.1:15978/",
+      "afterUrl": "http://127.0.0.1:15978/",
+      "domChanged": false,
+      "modalAppeared": false,
+      "newNetworkRequests": 0,
+      "consoleErrors": [],
+      "status": "CLICK_SKIPPED",
+      "screenshot": "05_btn_1_after.png"
+    },
+    {
+      "text": "数据导入",
+      "selector": "button:nth-of-type(12), [role=\"button\"]:nth-of-type(12)",
+      "beforeUrl": "http://127.0.0.1:15978/",
+      "afterUrl": "http://127.0.0.1:15978/",
+      "domChanged": false,
+      "modalAppeared": false,
+      "newNetworkRequests": 0,
+      "consoleErrors": [],
+      "status": "CLICK_NO_EFFECT",
+      "screenshot": "05_btn_2_after.png"
+    },
+    {
+      "text": "选择来源数据",
+      "selector": "button:nth-of-type(13), [role=\"button\"]:nth-of-type(13)",
+      "beforeUrl": "http://127.0.0.1:15978/",
+      "afterUrl": "http://127.0.0.1:15978/",
+      "domChanged": false,
+      "modalAppeared": false,
+      "newNetworkRequests": 0,
+      "consoleErrors": [],
+      "status": "CLICK_SKIPPED",
+      "screenshot": "05_btn_3_after.png"
+    },
+    {
+      "text": "字段映射 / 模板说明",
+      "selector": "button:nth-of-type(14), [role=\"button\"]:nth-of-type(14)",
+      "beforeUrl": "http://127.0.0.1:15978/",
+      "afterUrl": "http://127.0.0.1:15978/",
+      "domChanged": false,
+      "modalAppeared": false,
+      "newNetworkRequests": 0,
+      "consoleErrors": [],
+      "status": "CLICK_SKIPPED",
+      "screenshot": "05_btn_4_after.png"
+    }
+  ]
+}

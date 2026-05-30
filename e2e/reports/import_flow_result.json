@@ -1,0 +1,11 @@
+{
+  "status": "DONE",
+  "apiCalls": [
+    "200 GET http://127.0.0.1:15978/api/flow/history",
+    "200 POST http://127.0.0.1:15978/api/flow/import"
+  ],
+  "logs": [],
+  "summaryAfterImport": "200000 行已导入0/0 主体",
+  "filterPanelVisible": true,
+  "buildButtonVisible": false
+}

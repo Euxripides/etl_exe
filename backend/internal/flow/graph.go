@@ -35,6 +35,7 @@ func BuildFlowGraph(rows []StandardRow, maxEdges int) *FlowGraph {
 				ID:    sourceID,
 				Label: label,
 				Role:  "entity",
+				Tags:  []string{},
 			}
 			nodesMap[sourceID] = sourceNode
 		}
@@ -46,6 +47,7 @@ func BuildFlowGraph(rows []StandardRow, maxEdges int) *FlowGraph {
 				ID:    targetID,
 				Label: label,
 				Role:  "entity",
+				Tags:  []string{},
 			}
 			nodesMap[targetID] = targetNode
 		}
@@ -53,9 +55,11 @@ func BuildFlowGraph(rows []StandardRow, maxEdges int) *FlowGraph {
 		if row.Direction == "出" {
 			sourceNode.AmountOut += FormatAmount(row.Amount)
 			sourceNode.TxCount++
+			sourceNode.OutCount++
 		} else {
 			sourceNode.AmountIn += FormatAmount(row.Amount)
 			sourceNode.TxCount++
+			sourceNode.InCount++
 		}
 
 		updateNodeIdentity(sourceNode, row, sourceID)
@@ -81,10 +85,12 @@ func BuildFlowGraph(rows []StandardRow, maxEdges int) *FlowGraph {
 			edgeKeyMap[edgeKey] = edge
 		}
 
-		edge.Amount += FormatAmount(row.Amount)
+		amt := FormatAmount(row.Amount)
+		edge.Amount += amt
 		edge.TxCount++
-
-		edge.Label = fmt.Sprintf("%.2f (%d笔)", edge.Amount, edge.TxCount)
+		if amt > edge.MaxAmount {
+			edge.MaxAmount = amt
+		}
 
 		if row.TransactionTime != "" {
 			if edge.FirstTime == "" || row.TransactionTime < edge.FirstTime {
@@ -94,6 +100,15 @@ func BuildFlowGraph(rows []StandardRow, maxEdges int) *FlowGraph {
 				edge.LastTime = row.TransactionTime
 			}
 		}
+	}
+
+	for _, edge := range edgeKeyMap {
+		edge.AvgAmount = edge.Amount / float64(edge.TxCount)
+		edge.Label = fmt.Sprintf("%.2f (%d笔)", edge.Amount, edge.TxCount)
+	}
+
+	for _, node := range nodesMap {
+		node.Degree = node.InCount + node.OutCount
 	}
 
 	var nodeList []FlowNode
@@ -127,9 +142,12 @@ func BuildFlowGraph(rows []StandardRow, maxEdges int) *FlowGraph {
 	}
 
 	meta := map[string]interface{}{
-		"total_nodes": len(nodeList),
-		"total_edges": len(edgeList),
-		"truncated":   truncated,
+		"total_nodes":    len(nodesMap),
+		"total_edges":    len(edgeKeyMap),
+		"rendered_nodes": len(nodeList),
+		"rendered_edges": len(edgeList),
+		"truncated":      truncated,
+		"edge_limit":     maxEdges,
 	}
 
 	return &FlowGraph{

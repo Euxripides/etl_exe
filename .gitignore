@@ -21,3 +21,20 @@ Thumbs.db
 # Environment
 .env
 .env.local
+
+# Build artifacts
+dist/
+
+# Logs
+logs/
+*.log
+
+# Binaries
+*.exe
+*.dll
+*.pdb
+
+# Databases
+*.db
+*.sqlite
+*.sqlite3

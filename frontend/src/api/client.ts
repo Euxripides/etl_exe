@@ -1,30 +1,36 @@
-export async function getJson<T = any>(url: string): Promise<T> {
-  const response = await fetch(url);
-  if (!response.ok) {
-    const text = await response.text();
-    throw new Error(text || `请求失败: ${response.status}`);
+export type ApiResult<T = any> = {
+  response: Response;
+  payload: T;
+};
+
+export async function parseJsonResponse<T = any>(response: Response, fallbackMessage: string): Promise<T> {
+  const text = await response.text();
+  if (!text) return {} as T;
+  try {
+    return JSON.parse(text) as T;
+  } catch {
+    throw new Error(`${fallbackMessage}：后端返回内容无法解析`);
   }
-  return response.json();
 }
 
-export async function postJson<T = any>(url: string, body: unknown): Promise<T> {
+export async function getJson<T = any>(url: string, fallbackMessage: string): Promise<ApiResult<T>> {
+  const response = await fetch(url);
+  const payload = await parseJsonResponse<T>(response, fallbackMessage);
+  return { response, payload };
+}
+
+export async function postJson<T = any>(url: string, body: unknown, fallbackMessage: string): Promise<ApiResult<T>> {
   const response = await fetch(url, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
   });
-  if (!response.ok) {
-    const text = await response.text();
-    throw new Error(text || `请求失败: ${response.status}`);
-  }
-  return response.json();
+  const payload = await parseJsonResponse<T>(response, fallbackMessage);
+  return { response, payload };
 }
 
-export async function postForm<T = any>(url: string, formData: FormData): Promise<T> {
-  const response = await fetch(url, { method: 'POST', body: formData });
-  if (!response.ok) {
-    const text = await response.text();
-    throw new Error(text || `请求失败: ${response.status}`);
-  }
-  return response.json();
+export async function postForm<T = any>(url: string, body: FormData, fallbackMessage: string): Promise<ApiResult<T>> {
+  const response = await fetch(url, { method: 'POST', body });
+  const payload = await parseJsonResponse<T>(response, fallbackMessage);
+  return { response, payload };
 }

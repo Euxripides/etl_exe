@@ -1,0 +1,265 @@
+{
+  "url": "http://127.0.0.1:15978",
+  "timestamp": "2026-05-29T15:02:49.979Z",
+  "totalControls": 27,
+  "visibleControls": 25,
+  "controlsByType": {
+    "button": 9,
+    "input": 7,
+    "span": 2,
+    "div": 7
+  },
+  "controls": [
+    {
+      "type": "button",
+      "text": "开\n关",
+      "selector": "button.ant-switch.css-mncuj7",
+      "visible": true,
+      "disabled": false,
+      "className": "ant-switch css-mncuj7",
+      "id": "",
+      "tagName": "button"
+    },
+    {
+      "type": "button",
+      "text": "开\n关",
+      "selector": "button.ant-switch.css-mncuj7",
+      "visible": true,
+      "disabled": false,
+      "className": "ant-switch css-mncuj7",
+      "id": "",
+      "tagName": "button"
+    },
+    {
+      "type": "button",
+      "text": "",
+      "selector": "button.inspector-edge-toggle",
+      "visible": true,
+      "disabled": false,
+      "className": "inspector-edge-toggle",
+      "id": "",
+      "tagName": "button"
+    },
+    {
+      "type": "button",
+      "text": "",
+      "selector": "button.graph-add-node-btn",
+      "visible": true,
+      "disabled": false,
+      "className": "graph-add-node-btn",
+      "id": "",
+      "tagName": "button"
+    },
+    {
+      "type": "button",
+      "text": "",
+      "selector": "button.react-flow__controls-button.react-flow__controls-zoomin",
+      "visible": true,
+      "disabled": false,
+      "className": "react-flow__controls-button react-flow__controls-zoomin",
+      "id": "",
+      "tagName": "button"
+    },
+    {
+      "type": "button",
+      "text": "",
+      "selector": "button.react-flow__controls-button.react-flow__controls-zoomout",
+      "visible": true,
+      "disabled": false,
+      "className": "react-flow__controls-button react-flow__controls-zoomout",
+      "id": "",
+      "tagName": "button"
+    },
+    {
+      "type": "button",
+      "text": "",
+      "selector": "button.react-flow__controls-button.react-flow__controls-fitview",
+      "visible": true,
+      "disabled": false,
+      "className": "react-flow__controls-button react-flow__controls-fitview",
+      "id": "",
+      "tagName": "button"
+    },
+    {
+      "type": "button",
+      "text": "选择来源数据",
+      "selector": "button.ant-btn.css-mncuj7.ant-btn-primary",
+      "visible": true,
+      "disabled": false,
+      "className": "ant-btn css-mncuj7 ant-btn-primary ant-btn-color-primary ant-btn-variant-solid ant-btn-block",
+      "id": "",
+      "tagName": "button"
+    },
+    {
+      "type": "button",
+      "text": "字段映射 / 模板说明",
+      "selector": "button.ant-btn.css-mncuj7.ant-btn-default",
+      "visible": true,
+      "disabled": false,
+      "className": "ant-btn css-mncuj7 ant-btn-default ant-btn-color-default ant-btn-variant-outlined ant-btn-block",
+      "id": "",
+      "tagName": "button"
+    },
+    {
+      "type": "input",
+      "text": "",
+      "selector": "input#rc_select_0.ant-select-selection-search-input",
+      "visible": true,
+      "disabled": false,
+      "className": "ant-select-selection-search-input",
+      "id": "rc_select_0",
+      "tagName": "input"
+    },
+    {
+      "type": "input",
+      "text": "",
+      "selector": "input#rc_select_1.ant-select-selection-search-input",
+      "visible": true,
+      "disabled": false,
+      "className": "ant-select-selection-search-input",
+      "id": "rc_select_1",
+      "tagName": "input"
+    },
+    {
+      "type": "input",
+      "text": "",
+      "selector": "input#rc_select_2.ant-select-selection-search-input",
+      "visible": true,
+      "disabled": false,
+      "className": "ant-select-selection-search-input",
+      "id": "rc_select_2",
+      "tagName": "input"
+    },
+    {
+      "type": "input",
+      "text": "",
+      "selector": "input#rc_select_3.ant-select-selection-search-input",
+      "visible": true,
+      "disabled": false,
+      "className": "ant-select-selection-search-input",
+      "id": "rc_select_3",
+      "tagName": "input"
+    },
+    {
+      "type": "input",
+      "text": "1.2",
+      "selector": "input.ant-input-number-input",
+      "visible": true,
+      "disabled": false,
+      "className": "ant-input-number-input",
+      "id": "",
+      "tagName": "input"
+    },
+    {
+      "type": "input",
+      "text": "",
+      "selector": "input#rc_select_4.ant-select-selection-search-input",
+      "visible": true,
+      "disabled": false,
+      "className": "ant-select-selection-search-input",
+      "id": "rc_select_4",
+      "tagName": "input"
+    },
+    {
+      "type": "input",
+      "text": "",
+      "selector": "input#rc_select_5.ant-select-selection-search-input",
+      "visible": true,
+      "disabled": false,
+      "className": "ant-select-selection-search-input",
+      "id": "rc_select_5",
+      "tagName": "input"
+    },
+    {
+      "type": "[role=\"button\"]",
+      "text": "",
+      "selector": "span.ant-input-number-handler.ant-input-number-handler-up",
+      "visible": true,
+      "disabled": false,
+      "className": "ant-input-number-handler ant-input-number-handler-up",
+      "id": "",
+      "tagName": "span"
+    },
+    {
+      "type": "[role=\"button\"]",
+      "text": "",
+      "selector": "span.ant-input-number-handler.ant-input-number-handler-down",
+      "visible": true,
+      "disabled": false,
+      "className": "ant-input-number-handler ant-input-number-handler-down",
+      "id": "",
+      "tagName": "span"
+    },
+    {
+      "type": "[role=\"button\"]",
+      "text": "数据导入",
+      "selector": "div.ant-collapse-header",
+      "visible": true,
+      "disabled": false,
+      "className": "ant-collapse-header",
+      "id": "",
+      "tagName": "div"
+    },
+    {
+      "type": ".ant-select",
+      "text": "线条：金额 + 笔数",
+      "selector": "div.ant-select.ant-select-outlined.css-mncuj7",
+      "visible": true,
+      "disabled": false,
+      "className": "ant-select ant-select-outlined css-mncuj7 ant-select-single ant-select-show-arrow",
+      "id": "",
+      "tagName": "div"
+    },
+    {
+      "type": ".ant-select",
+      "text": "线型：直线",
+      "selector": "div.ant-select.ant-select-outlined.css-mncuj7",
+      "visible": true,
+      "disabled": false,
+      "className": "ant-select ant-select-outlined css-mncuj7 ant-select-single ant-select-show-arrow",
+      "id": "",
+      "tagName": "div"
+    },
+    {
+      "type": ".ant-select",
+      "text": "箭头：正向",
+      "selector": "div.ant-select.ant-select-outlined.css-mncuj7",
+      "visible": true,
+      "disabled": false,
+      "className": "ant-select ant-select-outlined css-mncuj7 ant-select-single ant-select-show-arrow",
+      "id": "",
+      "tagName": "div"
+    },
+    {
+      "type": ".ant-select",
+      "text": "连接点优化：开启",
+      "selector": "div.ant-select.ant-select-outlined.css-mncuj7",
+      "visible": true,
+      "disabled": false,
+      "className": "ant-select ant-select-outlined css-mncuj7 ant-select-single ant-select-show-arrow",
+      "id": "",
+      "tagName": "div"
+    },
+    {
+      "type": ".ant-select",
+      "text": "时间：全部",
+      "selector": "div.ant-select.ant-select-outlined.css-mncuj7",
+      "visible": true,
+      "disabled": false,
+      "className": "ant-select ant-select-outlined css-mncuj7 ant-select-single ant-select-show-arrow",
+      "id": "",
+      "tagName": "div"
+    },
+    {
+      "type": ".ant-select",
+      "text": "渲染全部关系",
+      "selector": "div.ant-select.ant-select-outlined.css-mncuj7",
+      "visible": true,
+      "disabled": false,
+      "className": "ant-select ant-select-outlined css-mncuj7 ant-select-single ant-select-show-arrow",
+      "id": "",
+      "tagName": "div"
+    }
+  ],
+  "errors": []
+}

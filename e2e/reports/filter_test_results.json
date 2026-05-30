@@ -1,0 +1,52 @@
+[
+  {
+    "filter": "交易方账户筛选",
+    "status": "not_found",
+    "interacted": false
+  },
+  {
+    "filter": "交易方户名筛选",
+    "status": "not_found",
+    "interacted": false
+  },
+  {
+    "filter": "交易对手账户筛选",
+    "status": "not_found",
+    "interacted": false
+  },
+  {
+    "filter": "交易对手户名筛选",
+    "status": "not_found",
+    "interacted": false
+  },
+  {
+    "filter": "流水号筛选",
+    "status": "not_found",
+    "interacted": false
+  },
+  {
+    "filter": "摘要说明筛选",
+    "status": "not_found",
+    "interacted": false
+  },
+  {
+    "filter": "备注筛选",
+    "status": "not_found",
+    "interacted": false
+  },
+  {
+    "filter": "金额筛选",
+    "status": "not_found",
+    "interacted": false
+  },
+  {
+    "filter": "时间筛选",
+    "status": "not_found",
+    "interacted": false
+  },
+  {
+    "filter": "主体筛选",
+    "status": "not_found",
+    "interacted": false
+  }
+]

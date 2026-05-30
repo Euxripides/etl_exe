@@ -1,0 +1,58 @@
+{
+  "original": {
+    "hasLeftMenu": false,
+    "hasReactFlow": false,
+    "menuItems": [
+      "数据清洗",
+      "资金流向图"
+    ],
+    "url": "http://127.0.0.1:8000/",
+    "navigatedToFlow": true,
+    "buttons": [
+      "开\n关",
+      "开\n关",
+      "选择来源数据",
+      "字段映射 / 模板说明"
+    ],
+    "buttonCount": 4
+  },
+  "rebuild": {
+    "licensed": true,
+    "hasReactFlow": true,
+    "buttons": [
+      "开\n关",
+      "开\n关",
+      "选择来源数据",
+      "字段映射 / 模板说明"
+    ],
+    "buttonCount": 4
+  },
+  "comparison": {
+    "pageStructure": {
+      "originalHasLeftMenu": false,
+      "rebuildHasLeftMenu": false,
+      "match": true
+    },
+    "buttonComparison": {
+      "originalButtonCount": 4,
+      "rebuildButtonCount": 4,
+      "rebuiltButtons": [
+        "开\n关",
+        "开\n关",
+        "选择来源数据",
+        "字段映射 / 模板说明"
+      ],
+      "originalButtons": [
+        "开\n关",
+        "开\n关",
+        "选择来源数据",
+        "字段映射 / 模板说明"
+      ]
+    },
+    "hasReactFlow": {
+      "original": false,
+      "rebuild": true,
+      "match": false
+    }
+  }
+}

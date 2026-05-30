@@ -1,0 +1,35 @@
+{
+  "pages": [
+    {
+      "name": "flow",
+      "status": "visible"
+    }
+  ],
+  "controls": [],
+  "apiCalls": [
+    {
+      "url": "http://127.0.0.1:15978/api/license/status",
+      "method": "GET",
+      "status": 200
+    },
+    {
+      "url": "http://127.0.0.1:15978/api/flow/history",
+      "method": "GET",
+      "status": 200
+    }
+  ],
+  "errors": [],
+  "licensed": true,
+  "components": {
+    "reactFlow": true,
+    "inspectorPanel": true,
+    "styleToolbar": true
+  },
+  "collapsePanels": [
+    "数据导入"
+  ],
+  "nodeCount": 0,
+  "edgeCount": 0,
+  "sourceModalOpened": true,
+  "mappingModalOpened": false
+}

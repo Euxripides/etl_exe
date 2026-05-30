@@ -1,0 +1,67 @@
+{
+  "url": "http://127.0.0.1:8000",
+  "totalControls": 10,
+  "visibleControls": 7,
+  "buttons": [
+    "规则扩充",
+    "开始清洗"
+  ],
+  "controls": [
+    {
+      "type": "button",
+      "text": "规则扩充",
+      "tag": "button",
+      "visible": true,
+      "disabled": false,
+      "className": "ant-btn css-1ttjdqb ant-btn-default ant-btn-color-default ant-btn-variant-outlined"
+    },
+    {
+      "type": "button",
+      "text": "开始清洗",
+      "tag": "button",
+      "visible": true,
+      "disabled": false,
+      "className": "ant-btn css-1ttjdqb ant-btn-primary ant-btn-color-primary ant-btn-variant-solid"
+    },
+    {
+      "type": "[role=\"button\"]",
+      "text": "拖入支付宝、微信、银行卡流水",
+      "tag": "span",
+      "visible": true,
+      "disabled": false,
+      "className": "ant-upload ant-upload-btn"
+    },
+    {
+      "type": "[role=\"button\"]",
+      "text": "可选，用于补全户名、证件号、开户行",
+      "tag": "span",
+      "visible": true,
+      "disabled": false,
+      "className": "ant-upload ant-upload-btn"
+    },
+    {
+      "type": "[role=\"button\"]",
+      "text": "可选，字段建议包含卡号、标签",
+      "tag": "span",
+      "visible": true,
+      "disabled": false,
+      "className": "ant-upload ant-upload-btn"
+    },
+    {
+      "type": "[role=\"menuitem\"]",
+      "text": "数据清洗",
+      "tag": "li",
+      "visible": true,
+      "disabled": false,
+      "className": "ant-menu-item ant-menu-item-selected"
+    },
+    {
+      "type": "[role=\"menuitem\"]",
+      "text": "资金流向图",
+      "tag": "li",
+      "visible": true,
+      "disabled": false,
+      "className": "ant-menu-item"
+    }
+  ]
+}

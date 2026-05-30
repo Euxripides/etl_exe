@@ -8,8 +8,11 @@ export type FlowNode = {
   amount_in: number;
   amount_out: number;
   tx_count: number;
-  first_time?: string;
-  last_time?: string;
+  in_count?: number;
+  out_count?: number;
+  degree?: number;
+  first_time?: string | null;
+  last_time?: string | null;
   tags: string[];
 };
 
@@ -20,35 +23,54 @@ export type FlowEdge = {
   amount: number;
   tx_count: number;
   label: string;
-  first_time?: string;
-  last_time?: string;
+  avg_amount?: number;
+  max_amount?: number;
+  first_time?: string | null;
+  last_time?: string | null;
 };
 
 export type FlowGraph = {
   nodes: FlowNode[];
   edges: FlowEdge[];
-  meta?: {
-    total_edges: number;
-    total_nodes: number;
-    truncated: boolean;
-    edge_limit?: number;
-  };
+  meta?: Record<string, unknown>;
 };
 
-export type FieldMapping = {
-  source_column: string;
-  target_field: string;
+export type QualityReport = {
+  rows_in: number;
+  rows_out: number;
+  removed_empty_required: number;
+  removed_failed_feedback: number;
+  removed_bad_headers: number;
+  removed_bad_direction: number;
+  removed_duplicates: number;
+  unmatched_account_rows: number;
+  files: Array<{
+    filename: string;
+    provider: string;
+    rows_in: number;
+    rows_out: number;
+    mapped_columns: Record<string, string>;
+    missing_required: string[];
+  }>;
+  warnings: string[];
 };
 
-export type ImportResult = {
-  session_id: string;
-  total_rows: number;
-  success_rows: number;
-  failed_rows: number;
+export type ProcessResponse = {
+  job_id: string;
+  rows: number;
   columns: string[];
-  preview?: Record<string, unknown>[];
-  flow_graph?: FlowGraph;
-  errors?: string[];
+  preview: Record<string, unknown>[];
+  report: QualityReport;
+  summary: Record<string, unknown>;
+  flow_graph: FlowGraph;
+  download_url: string;
+};
+
+export type RuleAnalysis = {
+  provider: string;
+  provider_label: string;
+  candidates: Array<Record<string, unknown>>;
+  suggestions: Array<Record<string, unknown>>;
 };
 
 export type LicenseStatus = {
@@ -60,15 +82,4 @@ export type LicenseStatus = {
   licenseExpiresAt?: string;
   machineCode?: string;
   reason?: string;
-};
-
-export type FlowFilter = {
-  source_ids?: string[];
-  target_ids?: string[];
-  min_amount?: number;
-  max_amount?: number;
-  direction?: string;
-  start_time?: string;
-  end_time?: string;
-  search_text?: string;
 };

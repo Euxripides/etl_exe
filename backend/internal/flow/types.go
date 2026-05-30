@@ -63,6 +63,9 @@ type FlowNode struct {
 	AmountIn    float64  `json:"amount_in"`
 	AmountOut   float64  `json:"amount_out"`
 	TxCount     int      `json:"tx_count"`
+	InCount     int      `json:"in_count"`
+	OutCount    int      `json:"out_count"`
+	Degree      int      `json:"degree"`
 	FirstTime   string   `json:"first_time,omitempty"`
 	LastTime    string   `json:"last_time,omitempty"`
 	Tags        []string `json:"tags"`
@@ -75,6 +78,8 @@ type FlowEdge struct {
 	Amount    float64 `json:"amount"`
 	TxCount   int     `json:"tx_count"`
 	Label     string  `json:"label"`
+	AvgAmount float64 `json:"avg_amount"`
+	MaxAmount float64 `json:"max_amount"`
 	FirstTime string  `json:"first_time,omitempty"`
 	LastTime  string  `json:"last_time,omitempty"`
 }

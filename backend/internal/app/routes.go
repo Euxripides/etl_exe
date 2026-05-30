@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"etl-flow/internal/config"
@@ -18,25 +19,75 @@ import (
 	"github.com/rs/zerolog"
 )
 
+type FlowSession struct {
+	ID        string              `json:"id"`
+	Files     []string            `json:"files"`
+	FilePaths []string            `json:"-"`
+	Filename  string              `json:"filename"`
+	Columns   []string            `json:"columns"`
+	TotalRows int                 `json:"rows"`
+	Rows      []flow.StandardRow  `json:"-"`
+	Mapping   []flow.FieldMapping `json:"mapping,omitempty"`
+	CreatedAt time.Time           `json:"created_at"`
+	Nodes     int                 `json:"nodes,omitempty"`
+	Edges     int                 `json:"edges,omitempty"`
+}
+
+type SessionStore struct {
+	mu       sync.RWMutex
+	sessions map[string]*FlowSession
+}
+
+func (s *SessionStore) Get(id string) (*FlowSession, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	fs, ok := s.sessions[id]
+	return fs, ok
+}
+
+func (s *SessionStore) Set(id string, fs *FlowSession) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.sessions[id] = fs
+}
+
+func (s *SessionStore) Delete(id string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.sessions, id)
+}
+
+func (s *SessionStore) List() []*FlowSession {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	result := make([]*FlowSession, 0, len(s.sessions))
+	for _, fs := range s.sessions {
+		result = append(result, fs)
+	}
+	return result
+}
+
 type Handler struct {
-	cfg       *config.Config
-	ls        *license.Store
-	lic       *license.LocalLicense
-	licErr    error
-	log       zerolog.Logger
-	mapping   *flow.MappingStore
-	sessions  map[string]*flow.ImportSession
+	cfg            *config.Config
+	ls             *license.Store
+	lic            *license.LocalLicense
+	licErr         error
+	log            zerolog.Logger
+	mapping        *flow.MappingStore
+	store          *SessionStore
+	directionStore *flow.DirectionStore
 }
 
 func RegisterRoutes(r *gin.Engine, cfg *config.Config, ls *license.Store, lic *license.LocalLicense, licErr error, log zerolog.Logger) {
 	h := &Handler{
-		cfg:      cfg,
-		ls:       ls,
-		lic:      lic,
-		licErr:   licErr,
-		log:      log,
-		mapping:  flow.NewMappingStore(filepath.Join(cfg.DataDir, "mapping_rules.json")),
-		sessions: make(map[string]*flow.ImportSession),
+		cfg:            cfg,
+		ls:             ls,
+		lic:            lic,
+		licErr:         licErr,
+		log:            log,
+		mapping:        flow.NewMappingStore(filepath.Join(cfg.DataDir, "mapping_rules.json")),
+		store:          &SessionStore{sessions: make(map[string]*FlowSession)},
+		directionStore: flow.NewDirectionStore(filepath.Join(cfg.DataDir, "direction_aliases.json")),
 	}
 
 	if licErr != nil {
@@ -80,6 +131,19 @@ func RegisterRoutes(r *gin.Engine, cfg *config.Config, ls *license.Store, lic *l
 
 			protected.GET("/summary", h.GetSummary)
 			protected.GET("/subject/search", h.SearchSubject)
+
+			// Flow-specific routes
+			protected.POST("/flow/import", h.HandleFlowImport)
+			protected.POST("/flow/build", h.HandleFlowBuild)
+			protected.POST("/flow/edge-detail/imported", h.HandleFlowEdgeDetail)
+			protected.GET("/flow/edge-detail", h.HandleFlowEdgeDetailGet)
+			protected.POST("/flow/values", h.HandleFlowValues)
+			protected.POST("/flow/direction-rules", h.HandleFlowDirectionRules)
+			protected.POST("/flow/direction-check", h.HandleFlowDirectionCheck)
+			protected.POST("/flow/mapping-rules", h.HandleFlowMappingRules)
+
+			protected.GET("/flow/history", h.HandleFlowHistoryList)
+			protected.GET("/flow/history/:jobId", h.HandleFlowHistoryJob)
 		}
 	}
 }
@@ -202,14 +266,14 @@ func (h *Handler) UploadFile(c *gin.Context) {
 		return
 	}
 
-	session := &flow.ImportSession{
+	session := &FlowSession{
 		ID:        sessionID,
 		Filename:  file.Filename,
-		Filepath:  savePath,
+		FilePaths: []string{savePath},
 		CreatedAt: time.Now(),
 	}
 
-	h.sessions[sessionID] = session
+	h.store.Set(sessionID, session)
 
 	c.JSON(http.StatusOK, gin.H{
 		"session_id": sessionID,
@@ -227,17 +291,21 @@ func (h *Handler) ImportFile(c *gin.Context) {
 		return
 	}
 
-	session, ok := h.sessions[req.SessionID]
+	session, ok := h.store.Get(req.SessionID)
 	if !ok {
 		c.JSON(http.StatusNotFound, gin.H{"detail": "会话不存在"})
 		return
 	}
 
-	rows, errs, err := flow.ReadFile(session.Filepath)
-	if err != nil {
-		h.log.Error().Err(err).Msg("读取文件失败")
-		c.JSON(http.StatusBadRequest, gin.H{"detail": err.Error()})
-		return
+	var rows []flow.RawRow
+	if len(session.FilePaths) > 0 {
+		var err error
+		rows, _, err = flow.ReadFile(session.FilePaths[0])
+		if err != nil {
+			h.log.Error().Err(err).Msg("读取文件失败")
+			c.JSON(http.StatusBadRequest, gin.H{"detail": err.Error()})
+			return
+		}
 	}
 
 	if len(rows) == 0 {
@@ -245,19 +313,17 @@ func (h *Handler) ImportFile(c *gin.Context) {
 		return
 	}
 
-	// Get headers
 	var columns []string
 	for col := range rows[0] {
 		columns = append(columns, col)
 	}
 
 	session.Columns = columns
-	session.Rows = nil // rows not yet standardized
+	session.Rows = nil
+	h.store.Set(session.ID, session)
 
-	// Auto-mapping
 	mapping := flow.AutoMapping(columns)
 
-	// Check signature for saved rules
 	sig := flow.ColumnSignature(columns)
 	savedMapping := h.mapping.FindBySignature(sig)
 	if savedMapping != nil {
@@ -274,23 +340,19 @@ func (h *Handler) ImportFile(c *gin.Context) {
 		FlowGraph:   nil,
 	}
 
-	// If mapping has required fields, auto-import
 	if flow.MustHaveRequired(mapping) {
 		success, failed, standardRows := h.standardizeRows(rows, mapping, session.Filename)
 		result.SuccessRows = success
 		result.FailedRows = failed
 		session.Rows = standardRows
 		session.Mapping = mapping
+		h.store.Set(session.ID, session)
 
 		if len(standardRows) > 0 {
 			result.FlowGraph = flow.BuildFlowGraph(standardRows, h.cfg.MaxEdges)
+			session.Nodes = len(result.FlowGraph.Nodes)
+			session.Edges = len(result.FlowGraph.Edges)
 		}
-
-		var errorMsgs []string
-		for _, e := range errs {
-			errorMsgs = append(errorMsgs, e.Error())
-		}
-		result.Errors = errorMsgs
 	}
 
 	c.JSON(http.StatusOK, result)
@@ -311,7 +373,7 @@ func (h *Handler) AutoMapping(c *gin.Context) {
 
 func (h *Handler) ConfirmMapping(c *gin.Context) {
 	var req struct {
-		SessionID string            `json:"session_id"`
+		SessionID string              `json:"session_id"`
 		Mapping   []flow.FieldMapping `json:"mapping"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
@@ -319,7 +381,7 @@ func (h *Handler) ConfirmMapping(c *gin.Context) {
 		return
 	}
 
-	session, ok := h.sessions[req.SessionID]
+	session, ok := h.store.Get(req.SessionID)
 	if !ok {
 		c.JSON(http.StatusNotFound, gin.H{"detail": "会话不存在"})
 		return
@@ -330,16 +392,20 @@ func (h *Handler) ConfirmMapping(c *gin.Context) {
 		return
 	}
 
-	// Read raw rows again
-	rows, _, err := flow.ReadFile(session.Filepath)
-	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"detail": err.Error()})
-		return
+	var rows []flow.RawRow
+	if len(session.FilePaths) > 0 {
+		var err error
+		rows, _, err = flow.ReadFile(session.FilePaths[0])
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"detail": err.Error()})
+			return
+		}
 	}
 
 	success, failed, standardRows := h.standardizeRows(rows, req.Mapping, session.Filename)
 	session.Rows = standardRows
 	session.Mapping = req.Mapping
+	h.store.Set(session.ID, session)
 
 	result := &flow.ImportResult{
 		SessionID:   session.ID,
@@ -362,7 +428,7 @@ func (h *Handler) GetPreview(c *gin.Context) {
 	offset := 0
 	limit := 100
 
-	session, ok := h.sessions[sessionID]
+	session, ok := h.store.Get(sessionID)
 	if !ok {
 		c.JSON(http.StatusNotFound, gin.H{"detail": "会话不存在"})
 		return
@@ -383,8 +449,8 @@ func (h *Handler) GetMappingRules(c *gin.Context) {
 
 func (h *Handler) SaveMappingRule(c *gin.Context) {
 	var req struct {
-		Name    string            `json:"name"`
-		Columns []string          `json:"columns"`
+		Name    string              `json:"name"`
+		Columns []string            `json:"columns"`
 		Mapping []flow.FieldMapping `json:"mapping"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
@@ -411,7 +477,7 @@ func (h *Handler) BuildGraph(c *gin.Context) {
 		return
 	}
 
-	session, ok := h.sessions[req.SessionID]
+	session, ok := h.store.Get(req.SessionID)
 	if !ok {
 		c.JSON(http.StatusNotFound, gin.H{"detail": "会话不存在"})
 		return
@@ -428,7 +494,7 @@ func (h *Handler) BuildGraph(c *gin.Context) {
 
 func (h *Handler) FilterGraph(c *gin.Context) {
 	var req struct {
-		SessionID string        `json:"session_id"`
+		SessionID string          `json:"session_id"`
 		Filter    flow.FlowFilter `json:"filter"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
@@ -436,7 +502,7 @@ func (h *Handler) FilterGraph(c *gin.Context) {
 		return
 	}
 
-	session, ok := h.sessions[req.SessionID]
+	session, ok := h.store.Get(req.SessionID)
 	if !ok {
 		c.JSON(http.StatusNotFound, gin.H{"detail": "会话不存在"})
 		return
@@ -449,7 +515,7 @@ func (h *Handler) FilterGraph(c *gin.Context) {
 
 func (h *Handler) ExportCSV(c *gin.Context) {
 	sessionID := c.Query("session_id")
-	session, ok := h.sessions[sessionID]
+	session, ok := h.store.Get(sessionID)
 	if !ok {
 		c.JSON(http.StatusNotFound, gin.H{"detail": "会话不存在"})
 		return
@@ -466,7 +532,7 @@ func (h *Handler) ExportCSV(c *gin.Context) {
 
 func (h *Handler) ExportGraphCSV(c *gin.Context) {
 	sessionID := c.Query("session_id")
-	session, ok := h.sessions[sessionID]
+	session, ok := h.store.Get(sessionID)
 	if !ok {
 		c.JSON(http.StatusNotFound, gin.H{"detail": "会话不存在"})
 		return
@@ -484,7 +550,7 @@ func (h *Handler) ExportGraphCSV(c *gin.Context) {
 
 func (h *Handler) GetSummary(c *gin.Context) {
 	sessionID := c.Query("session_id")
-	session, ok := h.sessions[sessionID]
+	session, ok := h.store.Get(sessionID)
 	if !ok {
 		c.JSON(http.StatusNotFound, gin.H{"detail": "会话不存在"})
 		return
@@ -498,7 +564,7 @@ func (h *Handler) SearchSubject(c *gin.Context) {
 	sessionID := c.Query("session_id")
 	q := c.Query("q")
 
-	session, ok := h.sessions[sessionID]
+	session, ok := h.store.Get(sessionID)
 	if !ok {
 		c.JSON(http.StatusNotFound, gin.H{"detail": "会话不存在"})
 		return
@@ -530,6 +596,176 @@ func (h *Handler) SearchSubject(c *gin.Context) {
 	}
 
 	c.JSON(http.StatusOK, gin.H{"subjects": subjects})
+}
+
+// ========== GET /api/flow/history ==========
+
+func (h *Handler) HandleFlowHistoryList(c *gin.Context) {
+	sessions := h.store.List()
+	items := make([]gin.H, 0, len(sessions))
+	for _, fs := range sessions {
+		items = append(items, gin.H{
+			"job_id":    fs.ID,
+			"name":      coalesce(fs.Filename, strings.Join(fs.Files, ", ")),
+			"rows":      fs.TotalRows,
+			"nodes":     fs.Nodes,
+			"edges":     fs.Edges,
+			"created_at": fs.CreatedAt.Format(time.RFC3339),
+		})
+	}
+	c.JSON(http.StatusOK, gin.H{"ok": true, "items": items})
+}
+
+// ========== GET /api/flow/history/:jobId ==========
+
+func (h *Handler) HandleFlowHistoryJob(c *gin.Context) {
+	jobID := c.Param("jobId")
+	session, ok := h.store.Get(jobID)
+	if !ok {
+		c.JSON(http.StatusNotFound, gin.H{"detail": "历史任务不存在"})
+		return
+	}
+
+	result := gin.H{
+		"job_id":     session.ID,
+		"session_id": session.ID,
+		"name":       coalesce(session.Filename, strings.Join(session.Files, ", ")),
+		"files":      session.Files,
+		"rows":       session.TotalRows,
+		"columns":    session.Columns,
+		"created_at": session.CreatedAt.Format(time.RFC3339),
+	}
+
+	if len(session.Mapping) > 0 {
+		result["mapping"] = session.Mapping
+	}
+
+	if len(session.Rows) > 0 {
+		graph := flow.BuildFlowGraph(session.Rows, h.cfg.MaxEdges)
+		result["flow_graph"] = graph
+		result["rows"] = len(session.Rows)
+		result["nodes"] = graph.Nodes
+		if graph.Nodes != nil {
+			result["node_count"] = len(graph.Nodes)
+		}
+		result["edges"] = graph.Edges
+		if graph.Edges != nil {
+			result["edge_count"] = len(graph.Edges)
+		}
+	}
+
+	c.JSON(http.StatusOK, result)
+}
+
+// ========== GET /api/flow/edge-detail ==========
+
+func (h *Handler) HandleFlowEdgeDetailGet(c *gin.Context) {
+	jobID := c.Query("job_id")
+	source := c.Query("source")
+	target := c.Query("target")
+	limitStr := c.Query("limit")
+
+	if jobID == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"detail": "缺少job_id"})
+		return
+	}
+
+	session, ok := h.store.Get(jobID)
+	if !ok {
+		c.JSON(http.StatusNotFound, gin.H{"detail": "会话不存在"})
+		return
+	}
+
+	limit := 10000
+	if limitStr != "" {
+		if n, err := parseInt(limitStr); err == nil && n > 0 && n <= 100000 {
+			limit = n
+		}
+	}
+
+	var result []map[string]interface{}
+	for _, row := range session.Rows {
+		srcID, tgtID := flowEndpoints(row)
+		if srcID != source || tgtID != target {
+			continue
+		}
+		m := make(map[string]interface{})
+		m["交易时间"] = row.TransactionTime
+		m["付款方户名"] = row.PayerName
+		m["付款方账号"] = row.PayerAccount
+		m["收款方户名"] = row.PayeeName
+		m["收款方账号"] = row.PayeeAccount
+		m["交易金额"] = flow.FormatAmount(row.Amount)
+		m["收付标志"] = row.Direction
+		m["摘要说明"] = row.Summary
+		m["备注"] = row.Remark
+		m["交易流水号"] = row.TransactionNo
+		for k, v := range row.RawData {
+			if _, ok := m[k]; !ok {
+				m[k] = v
+			}
+		}
+		m["流向源"] = srcID
+		m["流向目标"] = tgtID
+		result = append(result, m)
+	}
+
+	totalRows := len(result)
+	returnedRows := totalRows
+	truncated := false
+	if limit > 0 && totalRows > limit {
+		returnedRows = limit
+		truncated = true
+	}
+	resultRows := result
+	if truncated {
+		resultRows = result[:returnedRows]
+	}
+
+	var totalAmount float64
+	for _, r := range resultRows {
+		if v, ok := r["交易金额"]; ok {
+			if f, ok := v.(float64); ok {
+				totalAmount += f
+			}
+		}
+	}
+
+	c.JSON(http.StatusOK, gin.H{
+		"job_id":        jobID,
+		"source":        source,
+		"target":        target,
+		"total_rows":    totalRows,
+		"returned_rows": returnedRows,
+		"amount":        totalAmount,
+		"columns":       extractColumns(resultRows),
+		"rows":          resultRows,
+		"truncated":     truncated,
+	})
+}
+
+func safeName(name string) string {
+	return strings.NewReplacer("/", "_", "\\", "_", "..", "_").Replace(filepath.Base(name))
+}
+
+func coalesce(values ...string) string {
+	for _, v := range values {
+		if v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+func parseInt(s string) (int, error) {
+	var n int
+	for _, c := range s {
+		if c < '0' || c > '9' {
+			return 0, nil
+		}
+		n = n*10 + int(c-'0')
+	}
+	return n, nil
 }
 
 func (h *Handler) standardizeRows(rows []flow.RawRow, mapping []flow.FieldMapping, sourceFile string) (int, int, []flow.StandardRow) {

@@ -1,0 +1,2 @@
+transaction_time,amount,direction,payer_name,payee_name
+2024-01-01 12:00:00,1000.00,in,张三,李四

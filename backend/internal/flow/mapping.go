@@ -9,22 +9,25 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"unicode/utf8"
 )
 
 var directionAliases = map[string]string{
-	"进": "进", "入": "进", "收入": "进", "贷": "进", "借入": "进", "存入": "进",
-	"出": "出", "支": "出", "付出": "出", "支出": "出", "借": "出", "取出": "出", "转出": "出",
+	"进": "进", "入": "进", "收入": "进", "贷": "进", "借入": "进", "存入": "进", "转入": "进", "汇入": "进",
+	"出": "出", "支": "出", "付出": "出", "支出": "出", "借": "出", "取出": "出", "转出": "出", "转账": "出", "汇出": "出",
 	"d": "出", "D": "出", "c": "进", "C": "进", "借出": "出", "冲正": "出",
 	"o": "出", "O": "出",
+	"in": "进", "In": "进", "IN": "进",
+	"out": "出", "Out": "出", "OUT": "出",
 }
 
 var fieldAliases = map[string][]string{
 	"交易时间":   {"交易时间", "交易日期", "时间", "日期", "发生时间", "记账时间", "流水时间", "time", "date", "transaction_time", "trans_date", "occur_time"},
-	"付款方户名": {"付款方户名", "付款人", "付款户名", "付款方", "本方户名", "本方名称", "转出户名", "付款人名称", "payer_name", "from_name", "source_name", "付款方名称"},
-	"付款方账号": {"付款方账号", "付款账号", "付款方卡号", "本方账号", "本方卡号", "本方账户", "转出账号", "转出卡号", "payer_account", "from_account", "source_account", "付款方卡号"},
-	"付款方证件号": {"付款方证件号", "付款人证件号", "付款人身份证号", "本方证件号", "证件号", "身份证号", "payer_id", "from_id"},
+	"付款方户名": {"付款方户名", "交易方户名", "交易户名", "交易方名称", "付款人", "付款户名", "付款方", "本方户名", "本方名称", "转出户名", "付款人名称", "payer_name", "from_name", "source_name", "付款方名称"},
+	"付款方账号": {"付款方账号", "交易卡号", "交易账号", "付款账号", "付款方卡号", "本方账号", "本方卡号", "本方账户", "转出账号", "转出卡号", "卡号", "账号", "payer_account", "from_account", "source_account", "付款方卡号"},
+	"付款方证件号": {"付款方证件号", "交易方证件号码", "交易证件号码", "交易方证件号", "付款人证件号", "付款人身份证号", "本方证件号", "证件号", "身份证号", "payer_id", "from_id"},
 	"收款方户名": {"收款方户名", "收款人", "收款户名", "收款方", "对方户名", "对手户名", "对方名称", "收款人名称", "payee_name", "to_name", "target_name", "收款方名称"},
-	"收款方账号": {"收款方账号", "收款账号", "收款方卡号", "对方账号", "对手账号", "对方卡号", "对手卡号", "收款人账号", "payee_account", "to_account", "target_account", "收款方卡号"},
+	"收款方账号": {"收款方账号", "交易对手账卡号", "交易对手账号", "收款账号", "收款方卡号", "对方账号", "对手账号", "对方卡号", "对手卡号", "收款人账号", "payee_account", "to_account", "target_account", "收款方卡号"},
 	"收款方证件号": {"收款方证件号", "收款人证件号", "收款人身份证号", "对方证件号", "对手证件号", "payee_id", "to_id", "target_id"},
 	"交易金额":   {"交易金额", "金额", "发生额", "交易额", "金额(元)", "金额（元）", "amount", "trans_amount", "money", "转账金额"},
 	"收支方向":   {"收支方向", "交易方向", "方向", "收付标志", "借贷标志", "借贷", "收入/支出", "direction", "dc_flag", "dr_cr_flag"},
@@ -123,7 +126,9 @@ func AutoMapping(columns []string) []FieldMapping {
 	usedSource := make(map[string]bool)
 
 	for _, col := range columns {
-		normalized := strings.ToLower(strings.TrimSpace(col))
+		original := strings.TrimSpace(col)
+		lower := strings.ToLower(original)
+		normalized := lower
 		normalized = strings.TrimPrefix(normalized, "交易")
 		normalized = strings.ReplaceAll(normalized, " ", "")
 		normalized = strings.ReplaceAll(normalized, "_", "")
@@ -136,18 +141,18 @@ func AutoMapping(columns []string) []FieldMapping {
 				continue
 			}
 			for _, alias := range aliases {
-				aliasNorm := strings.ToLower(strings.TrimSpace(alias))
-				aliasNorm = strings.ReplaceAll(aliasNorm, " ", "")
+				aliasLower := strings.ToLower(strings.TrimSpace(alias))
+				aliasNorm := strings.ReplaceAll(aliasLower, " ", "")
 				aliasNorm = strings.ReplaceAll(aliasNorm, "_", "")
 
-				if normalized == aliasNorm {
-					score := len(alias) * 2
+				if normalized == aliasNorm || lower == aliasNorm || lower == aliasLower {
+					score := len(alias) * 3
 					if score > bestScore {
 						bestScore = score
 						bestMatch = stdField
 					}
-				} else if strings.Contains(normalized, aliasNorm) || strings.Contains(aliasNorm, normalized) {
-					if len(aliasNorm) > 1 && len(normalized) > 1 {
+			} else if strings.Contains(normalized, aliasNorm) || strings.Contains(aliasNorm, normalized) {
+				if utf8.RuneCountInString(aliasNorm) > 2 && utf8.RuneCountInString(normalized) > 2 {
 						score := len(aliasNorm)
 						if score > bestScore {
 							bestScore = score

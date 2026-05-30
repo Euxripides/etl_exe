@@ -1,276 +1,186 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from "react";
 import {
-  ApartmentOutlined,
-  UploadOutlined,
-} from '@ant-design/icons';
-import {
-  Alert,
   Button,
   ConfigProvider,
   Input,
   Layout,
-  Menu,
-  Modal,
-  Space,
   message,
-  theme,
-} from 'antd';
-import zhCN from 'antd/locale/zh_CN';
-import type { MenuProps } from 'antd';
-import { getJson, postForm, postJson } from './api/client';
-import type { LicenseStatus } from './types';
-import { ImportPage } from './pages/ImportPage';
-import { FlowGraphPage } from './pages/FlowGraphPage';
+  Typography,
+  Upload,
+} from "antd";
+import zhCN from "antd/locale/zh_CN";
+import dayjs from "dayjs";
+import "dayjs/locale/zh-cn";
+import { FlowPanel } from "./features/flow/FlowPanel";
+import { FlowMappingModal } from "./features/flow/FlowMappingModal";
+import type { TransferStatus } from "./features/flow/flowTypes";
+import { detectNetworkMode } from "./features/upload/uploadApi";
+import { useFlowOperations } from "./hooks/useFlowOperations";
+import { useFlowModals } from "./hooks/useFlowModals";
+import { getJson, postJson } from "./api/client";
 
-const { Sider, Content } = Layout;
+const { Text, Paragraph } = Typography;
 
-function LicenseActivationModal({
-  visible,
-  onActivated,
-}: {
-  visible: boolean;
-  onActivated: () => void;
-}) {
-  const [machineCode, setMachineCode] = useState('');
-  const [activationCode, setActivationCode] = useState('');
+dayjs.locale("zh-cn");
+
+export function App() {
+  const [licensed, setLicensed] = useState<boolean | null>(null);
+  const [machineCode, setMachineCode] = useState("");
+  const [activationCode, setActivationCode] = useState("");
   const [activating, setActivating] = useState(false);
-  const [error, setError] = useState('');
 
   useEffect(() => {
-    if (visible) {
-      getJson<any>('/api/license/status')
-        .then((status) => {
-          if (status.machineCode) setMachineCode(status.machineCode);
-        })
-        .catch(() => {});
-    }
-  }, [visible]);
+    getJson<{ licensed: boolean; machineCode?: string }>("/api/license/status", "检查授权状态失败")
+      .then(({ payload }) => {
+        setLicensed(payload.licensed);
+        setMachineCode(payload.machineCode || "");
+      })
+      .catch(() => setLicensed(false));
+  }, []);
 
-  const handleActivate = async () => {
+  async function handleActivate() {
     if (!activationCode.trim()) {
-      setError('请输入激活码');
+      message.error("请输入激活码");
       return;
     }
     setActivating(true);
-    setError('');
     try {
-      const result = await postJson<any>('/api/license/activate', {
-        activation_code: activationCode.trim(),
-      });
-      if (result.ok) {
-        message.success('激活成功');
-        onActivated();
+      const { response, payload } = await postJson<{ ok: boolean; message?: string }>(
+        "/api/license/activate", { activation_code: activationCode.trim() }, "激活失败",
+      );
+      if (response.ok && payload.ok) {
+        message.success("激活成功");
+        setLicensed(true);
       } else {
-        setError(result.message || '激活失败');
+        message.error(payload.message || "激活失败");
       }
     } catch (e: any) {
-      setError(e.message || '激活失败');
+      message.error(e.message || "激活失败");
     } finally {
       setActivating(false);
     }
-  };
+  }
 
-  const handleImportFile = async (file: File) => {
-    const formData = new FormData();
-    formData.append('file', file);
-    setActivating(true);
-    setError('');
+  async function handleImportActivation(file: File) {
+    const form = new FormData();
+    form.append("file", file);
     try {
-      const result = await postForm<any>('/api/license/import-activation', formData);
-      if (result.ok) {
-        message.success('激活成功');
-        onActivated();
+      const resp = await fetch("/api/license/import-activation", { method: "POST", body: form });
+      const data = await resp.json();
+      if (resp.ok && data.ok) {
+        message.success("激活成功");
+        setLicensed(true);
       } else {
-        setError(result.message || '激活失败');
+        message.error(data.detail || "激活失败");
       }
-    } catch (e: any) {
-      setError(e.message || '激活失败');
-    } finally {
-      setActivating(false);
+    } catch {
+      message.error("激活文件导入失败");
     }
-  };
+  }
 
-  const copyMachineCode = () => {
-    navigator.clipboard.writeText(machineCode);
-    message.success('机器码已复制');
-  };
+  if (licensed === null) {
+    return <div style={{ display: "flex", justifyContent: "center", alignItems: "center", height: "100vh" }}>加载中...</div>;
+  }
 
-  return (
-    <Modal
-      title="软件激活"
-      open={visible}
-      closable={false}
-      maskClosable={false}
-      footer={null}
-      width={480}
-      destroyOnClose
-    >
-      <div style={{ textAlign: 'center', padding: '16px 0' }}>
-        <p style={{ fontSize: 16, marginBottom: 16 }}>当前设备未授权，请输入激活码完成激活。</p>
-        <div style={{ background: '#f5f5f5', padding: '12px', borderRadius: 8, marginBottom: 16 }}>
-          <div style={{ fontSize: 13, color: '#666', marginBottom: 4 }}>机器码</div>
-          <div style={{ fontSize: 18, fontWeight: 'bold', fontFamily: 'monospace', letterSpacing: 2 }}>
-            {machineCode || '获取中...'}
-          </div>
-          <Button size="small" type="link" onClick={copyMachineCode} style={{ marginTop: 4 }}>复制机器码</Button>
-        </div>
-        <Input
-          size="large"
-          placeholder="请输入激活码"
-          value={activationCode}
-          onChange={(e) => setActivationCode(e.target.value)}
-          onPressEnter={handleActivate}
-          style={{ marginBottom: 12 }}
-        />
-        <Space style={{ width: '100%', justifyContent: 'center', marginBottom: 12 }}>
-          <Button type="primary" size="large" loading={activating} onClick={handleActivate}>激活</Button>
-          <Upload
-            accept=".act"
-            showUploadList={false}
-            beforeUpload={(file) => { handleImportFile(file); return false; }}
-          >
-            <Button size="large">导入激活文件</Button>
-          </Upload>
-        </Space>
-        {error && <Alert type="error" message={error} showIcon style={{ marginBottom: 12 }} />}
-        <div style={{ fontSize: 12, color: '#999', lineHeight: 1.6 }}>
-          <p>激活码有效期以生成时设置的小时数为准，过期后无法激活。</p>
-          <p>激活成功后将绑定当前设备，复制到其他电脑无法使用。</p>
-        </div>
-      </div>
-    </Modal>
-  );
-}
-
-export function App() {
-  const [licensed, setLicensed] = useState(false);
-  const [licenseChecked, setLicenseChecked] = useState(false);
-
-  useEffect(() => {
-    getJson<LicenseStatus>('/api/license/status')
-      .then((status) => {
-        if (status.licensed && status.ok) {
-          setLicensed(true);
-        }
-        setLicenseChecked(true);
-      })
-      .catch(() => {
-        setLicenseChecked(true);
-      });
-  }, []);
-
-  if (!licenseChecked) {
+  if (!licensed) {
     return (
-      <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', height: '100vh' }}>
-        加载中...
-      </div>
+      <ConfigProvider locale={zhCN}>
+        <div style={{ display: "flex", justifyContent: "center", alignItems: "center", height: "100vh", background: "#f0f2f5" }}>
+          <div style={{ background: "#fff", padding: 40, borderRadius: 8, boxShadow: "0 2px 8px rgba(0,0,0,0.1)", width: 420 }}>
+            <h2 style={{ textAlign: "center", marginBottom: 24 }}>激活</h2>
+            {machineCode && (
+              <div style={{ marginBottom: 16 }}>
+                <Text type="secondary">机器码：</Text>
+                <Paragraph copyable code style={{ fontSize: 12 }}>{machineCode}</Paragraph>
+              </div>
+            )}
+            <Input.Password
+              placeholder="输入激活码"
+              value={activationCode}
+              onChange={(e) => setActivationCode(e.target.value)}
+              onPressEnter={handleActivate}
+              style={{ marginBottom: 12 }}
+            />
+            <Button type="primary" block loading={activating} onClick={handleActivate} style={{ marginBottom: 12 }}>
+              激活
+            </Button>
+            <Upload accept=".lic,.key,.txt" showUploadList={false} beforeUpload={(file) => { handleImportActivation(file); return false; }}>
+              <Button block>导入激活文件</Button>
+            </Upload>
+          </div>
+        </div>
+      </ConfigProvider>
     );
   }
 
-  return (
-    <ConfigProvider
-      locale={zhCN}
-      theme={{
-        algorithm: theme.defaultAlgorithm,
-        token: {
-          colorPrimary: '#3b5bdb',
-          colorInfo: '#3b5bdb',
-          borderRadius: 8,
-          fontFamily: '"Microsoft YaHei", "PingFang SC", system-ui, sans-serif',
-        },
-      }}
-    >
-      {!licensed ? (
-        <LicenseActivationModal visible={true} onActivated={() => setLicensed(true)} />
-      ) : (
-        <MainApp />
-      )}
-    </ConfigProvider>
-  );
-}
-
-function Upload(props: {
-  accept?: string;
-  showUploadList?: boolean;
-  beforeUpload?: (file: File) => boolean | void;
-  children?: React.ReactNode;
-}) {
-  return (
-    <div>
-      <input
-        type="file"
-        accept={props.accept}
-        style={{ display: 'none' }}
-        id="license-file-input"
-        onChange={(e) => {
-          const file = e.target.files?.[0];
-          if (file && props.beforeUpload) {
-            props.beforeUpload(file);
-          }
-          e.target.value = '';
-        }}
-      />
-      <label htmlFor="license-file-input" style={{ cursor: 'pointer' }}>
-        {props.children}
-      </label>
-    </div>
-  );
+  return <MainApp />;
 }
 
 function MainApp() {
-  const [collapsed, setCollapsed] = useState(false);
-  const [activeTab, setActiveTab] = useState('import');
-  const [sessionId, setSessionId] = useState<string | null>(null);
+  const networkMode = useMemo(() => detectNetworkMode(), []);
 
-  const handleMenuClick: MenuProps['onClick'] = (item) => {
-    setActiveTab(String(item.key));
+  const modals = useFlowModals();
+  const flowOps = useFlowOperations({
+    networkMode,
+    updateTransferStatus: () => {},
+    setMappingModalOpen: modals.setMappingModalOpen,
+  });
+
+  const handleSaveMapping = async (mapping: any) => {
+    try {
+      await flowOps.saveFlowMappingRule(mapping);
+      return true;
+    } catch {
+      return false;
+    }
   };
 
   return (
-    <Layout className="app-shell">
-      <Sider
-        width={248}
-        collapsedWidth={0}
-        collapsible
-        collapsed={collapsed}
-        onCollapse={setCollapsed}
-        className="side"
-      >
-        <div className="brand">
-          <div className="brand-mark">资</div>
-          <div>
-            <strong>资金数据智能分析平台</strong>
-            <span>ETL · Flow Intelligence</span>
-          </div>
-        </div>
-        <Menu
-          mode="inline"
-          selectedKeys={[activeTab]}
-          items={[
-            { key: 'import', icon: <UploadOutlined />, label: '数据导入' },
-            { key: 'graph', icon: <ApartmentOutlined />, label: '资金流向图' },
-          ]}
-          onClick={handleMenuClick}
+    <ConfigProvider locale={zhCN}>
+      <Layout style={{ height: "100vh" }}>
+        <FlowPanel
+          nodes={flowOps.nodes}
+          edges={flowOps.edges}
+          meta={flowOps.flowMeta}
+          graphLayers={flowOps.graphLayers}
+          importedDataset={flowOps.importedDataset}
+          fieldMapping={flowOps.fieldMapping}
+          buildStatus={flowOps.flowBuildStatus}
+          loading={flowOps.flowLoading}
+          onNodesChange={flowOps.onNodesChange}
+          onEdgesChange={flowOps.onEdgesChange}
+          onUpdateEdgeText={flowOps.updateEdgeText}
+          onUpdateEdges={flowOps.updateEdges}
+          onDeleteEdges={flowOps.deleteEdges}
+          onDeleteLayer={flowOps.deleteGraphLayer}
+          onMoveLayer={flowOps.moveGraphLayer}
+          onConnect={flowOps.onConnect}
+          onNodeClick={(_, node) => flowOps.setSelectedNode(node)}
+          onAddNode={flowOps.addManualNode}
+          onUploadGraph={flowOps.uploadFlowGraph}
+          onImportData={flowOps.importFlowData}
+          onOpenMapping={() => modals.setMappingModalOpen(true)}
+          onBuildFilteredGraph={flowOps.buildFilteredGraph}
+          onLoadHistory={flowOps.loadHistoryGraph}
+          selectedNode={flowOps.selectedNode}
+          onCloseNodeDetail={() => flowOps.setSelectedNode(null)}
+          addNodeOpen={flowOps.addNodeOpen}
+          onCloseAddNode={() => flowOps.setAddNodeOpen(false)}
+          directionRulePending={flowOps.directionRulePending}
+          directionRuleValues={flowOps.directionRuleValues}
+          onConfirmDirectionRules={flowOps.confirmDirectionRules}
+          onCloseDirectionRule={() => { flowOps.setDirectionRulePending(null); flowOps.setDirectionRuleValues({} as any); }}
+          importProgress={flowOps.flowImportProgress}
         />
-      </Sider>
-      <Layout>
-        <Content className={`content ${activeTab === 'graph' ? 'content-graph' : ''}`}>
-          {activeTab === 'import' && (
-            <ImportPage
-              onSessionReady={(sid) => {
-                setSessionId(sid);
-                setActiveTab('graph');
-              }}
-            />
-          )}
-          {activeTab === 'graph' && (
-            <FlowGraphPage
-              sessionId={sessionId}
-              onSwitchToImport={() => setActiveTab('import')}
-            />
-          )}
-        </Content>
+        <FlowMappingModal
+          open={modals.mappingModalOpen}
+          columns={flowOps.importedDataset?.columns ?? []}
+          mapping={flowOps.fieldMapping}
+          onChange={flowOps.setFieldMapping}
+          onSave={handleSaveMapping}
+          onClose={() => modals.setMappingModalOpen(false)}
+        />
       </Layout>
-    </Layout>
+    </ConfigProvider>
   );
 }

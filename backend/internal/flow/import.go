@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/xuri/excelize/v2"
 	"golang.org/x/text/encoding/simplifiedchinese"
@@ -26,6 +27,26 @@ type CSVFileReader struct {
 func detectEncoding(data []byte) string {
 	if len(data) >= 3 && data[0] == 0xEF && data[1] == 0xBB && data[2] == 0xBF {
 		return "utf8bom"
+	}
+	if utf8.Valid(data) {
+		return "utf8"
+	}
+	gbkScore := 0
+	maxCheck := len(data)
+	if maxCheck > 4096 {
+		maxCheck = 4096
+	}
+	for i := 0; i < maxCheck-1; i++ {
+		if data[i] >= 0x81 && data[i] <= 0xFE {
+			next := data[i+1]
+			if (next >= 0x40 && next <= 0x7E) || (next >= 0x80 && next <= 0xFE) {
+				gbkScore++
+				i++
+			}
+		}
+	}
+	if gbkScore > 10 {
+		return "gbk"
 	}
 	return "utf8"
 }
