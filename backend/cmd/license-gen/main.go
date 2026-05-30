@@ -3,107 +3,111 @@ package main
 import (
 	"crypto/ed25519"
 	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"flag"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"etl-flow/internal/license"
 )
 
 func main() {
-	mode := flag.String("mode", "activation", "Mode: activation, genkey, validate")
-	customer := flag.String("customer", "测试用户", "客户名称")
-	activationID := flag.String("activation-id", "", "激活码ID")
-	validHours := flag.Int("valid-hours", 1, "激活码有效小时数")
-	licenseExpires := flag.String("license-expires", "2099-12-31T23:59:59+08:00", "授权过期时间")
-	out := flag.String("out", "activation.act", "输出文件路径")
-	keyFile := flag.String("key", "", "私钥文件路径")
-	codeFile := flag.String("code", "", "激活码文件路径（validate模式用）")
+	mode := flag.String("mode", "activation", "mode: activation, genkey, validate")
+	customer := flag.String("customer", "Test User", "customer name")
+	activationID := flag.String("activation-id", "", "activation id")
+	machineID := flag.String("machine", "", "target machine code")
+	validHours := flag.Int("valid-hours", 24, "activation code validity window in hours")
+	hoursAlias := flag.Int("hours", 0, "alias for -valid-hours")
+	licenseExpires := flag.String("license-expires", "2099-12-31T23:59:59+08:00", "license expiration time")
+	out := flag.String("out", "activation.act", "output activation file path")
+	codeFile := flag.String("code", "", "activation file path for validate mode")
+	keyFile := flag.String("key", "", "private key file path")
+	allowAnyMachine := flag.Bool("allow-any-machine", false, "generate a legacy activation that is not bound to a machine")
+	force := flag.Bool("force", false, "overwrite key files in genkey mode")
 	flag.Parse()
+
+	if *hoursAlias > 0 {
+		*validHours = *hoursAlias
+	}
 
 	switch *mode {
 	case "genkey":
-		generateKey(*keyFile)
+		generateKey(*keyFile, *force)
 	case "activation":
-		generateActivation(*customer, *activationID, *validHours, *licenseExpires, *out, *keyFile)
+		generateActivation(*customer, *activationID, strings.TrimSpace(*machineID), *validHours, *licenseExpires, *out, *keyFile, *allowAnyMachine)
 	case "validate":
-		validateCode(*codeFile)
+		if *codeFile != "" {
+			*out = *codeFile
+		}
+		validateCode(*out, strings.TrimSpace(*machineID))
 	default:
-		fmt.Println("未知模式:", *mode)
-		os.Exit(1)
+		failf("unknown mode: %s", *mode)
 	}
 }
 
-func generateKey(keyFile string) {
+func generateKey(keyFile string, force bool) {
 	pub, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "生成密钥失败: %v\n", err)
-		os.Exit(1)
+		failf("generate key failed: %v", err)
 	}
 
 	if keyFile == "" {
-		keyFile = "ed25519_key"
+		keyFile = filepath.Join("secrets", "ed25519_key")
 	}
 
 	privPath := keyFile + ".priv"
-	if err := os.WriteFile(privPath, priv, 0600); err != nil {
-		fmt.Fprintf(os.Stderr, "保存私钥失败: %v\n", err)
-		os.Exit(1)
-	}
-	fmt.Printf("私钥已保存: %s\n", privPath)
-
 	pubPath := keyFile + ".pub"
-	if err := os.WriteFile(pubPath, pub, 0644); err != nil {
-		fmt.Fprintf(os.Stderr, "保存公钥失败: %v\n", err)
-		os.Exit(1)
-	}
-	fmt.Printf("公钥已保存: %s\n", pubPath)
-	fmt.Printf("公钥Hex: %x\n", pub)
-	fmt.Println("将公钥字节数组复制到 verify.go 中的 publicKey 变量")
-}
-
-func generateActivation(customer, activationID string, validHours int, licenseExpires, out, keyFile string) {
-	var priv ed25519.PrivateKey
-	if keyFile != "" {
-		data, err := os.ReadFile(keyFile)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "读取私钥失败: %v\n", err)
-			os.Exit(1)
-		}
-		priv = ed25519.PrivateKey(data)
-	} else {
-		defaultPaths := []string{
-			"ed25519_key.priv",
-			"../ed25519_key.priv",
-			filepath.Join(os.Getenv("USERPROFILE"), ".etl-flow", "ed25519_key.priv"),
-		}
-		for _, p := range defaultPaths {
-			data, err := os.ReadFile(p)
-			if err == nil {
-				priv = ed25519.PrivateKey(data)
-				break
+	if !force {
+		for _, path := range []string{privPath, pubPath} {
+			if _, err := os.Stat(path); err == nil {
+				failf("refusing to overwrite existing key file: %s", path)
 			}
 		}
-		if priv == nil {
-			_, priv, _ = ed25519.GenerateKey(rand.Reader)
-			fmt.Println("警告: 未找到私钥文件，使用临时生成密钥（测试用）")
-		}
 	}
 
-	if activationID == "" {
-		activationID = fmt.Sprintf("ACT-%s-%04d", time.Now().Format("20060102"), 1)
+	if err := os.MkdirAll(filepath.Dir(privPath), 0700); err != nil && filepath.Dir(privPath) != "." {
+		failf("create key directory failed: %v", err)
+	}
+	if err := os.WriteFile(privPath, priv, 0600); err != nil {
+		failf("save private key failed: %v", err)
+	}
+	if err := os.WriteFile(pubPath, []byte(hex.EncodeToString(pub)), 0644); err != nil {
+		failf("save public key failed: %v", err)
 	}
 
+	fmt.Printf("private_key=%s\n", privPath)
+	fmt.Printf("public_key=%s\n", pubPath)
+	fmt.Printf("public_key_hex=%s\n", hex.EncodeToString(pub))
+	fmt.Println("build_ldflags=-X etl-flow/internal/license.publicKeyHex=<public_key_hex>")
+}
+
+func generateActivation(customer, activationID, machineID string, validHours int, licenseExpires, out, keyFile string, allowAnyMachine bool) {
+	if validHours <= 0 {
+		failf("-valid-hours must be greater than zero")
+	}
+	if machineID == "" && !allowAnyMachine {
+		failf("-machine is required. Use -allow-any-machine only for legacy test activations.")
+	}
+
+	priv := loadPrivateKey(keyFile)
 	now := time.Now()
+	if activationID == "" {
+		activationID = fmt.Sprintf("ACT-%s-%04d", now.Format("20060102"), 1)
+	}
+
 	nonce := make([]byte, 16)
-	rand.Read(nonce)
+	if _, err := rand.Read(nonce); err != nil {
+		failf("generate nonce failed: %v", err)
+	}
 
 	payload := license.ActivationPayload{
 		Product:          "etl-flow",
 		ActivationID:     activationID,
+		MachineID:        machineID,
 		Customer:         customer,
 		IssuedAt:         now.Format(time.RFC3339),
 		ExpiresAt:        now.Add(time.Duration(validHours) * time.Hour).Format(time.RFC3339),
@@ -113,58 +117,94 @@ func generateActivation(customer, activationID string, validHours int, licenseEx
 		Nonce:            fmt.Sprintf("%x", nonce),
 	}
 
-	payloadBytes, _ := json.Marshal(payload)
-	sig := ed25519.Sign(priv, payloadBytes)
-
-	signature := fmt.Sprintf("%x", sig)
-
-	code := license.ActivationCode{
-		Payload:   payload,
-		Signature: signature,
+	code, err := license.SignActivationPayload(payload, priv)
+	if err != nil {
+		failf("sign activation payload failed: %v", err)
 	}
 
-	codeBytes, _ := json.MarshalIndent(code, "", "  ")
+	codeBytes, err := json.MarshalIndent(code, "", "  ")
+	if err != nil {
+		failf("marshal activation file failed: %v", err)
+	}
 	if err := os.WriteFile(out, codeBytes, 0644); err != nil {
-		fmt.Fprintf(os.Stderr, "写入激活文件失败: %v\n", err)
-		os.Exit(1)
+		failf("write activation file failed: %v", err)
 	}
 
-	fmt.Printf("激活码: ETL-ACT-%s\n", signature[:16])
-	fmt.Printf("签发时间: %s\n", payload.IssuedAt)
-	fmt.Printf("过期时间: %s\n", payload.ExpiresAt)
-	fmt.Printf("有效时长: %d 小时\n", validHours)
-	fmt.Printf("客户名称: %s\n", customer)
-	fmt.Printf("激活文件: %s\n", out)
+	formatted, err := license.EncodeActivationCode(code)
+	if err != nil {
+		failf("encode activation code failed: %v", err)
+	}
+
+	fmt.Printf("activation_file=%s\n", out)
+	fmt.Printf("activation_id=%s\n", payload.ActivationID)
+	fmt.Printf("machine_id=%s\n", payload.MachineID)
+	fmt.Printf("issued_at=%s\n", payload.IssuedAt)
+	fmt.Printf("expires_at=%s\n", payload.ExpiresAt)
+	fmt.Printf("license_expires_at=%s\n", payload.LicenseExpiresAt)
+	fmt.Printf("activation_code=%s\n", formatted)
 }
 
-func validateCode(codeFile string) {
+func validateCode(codeFile, machineID string) {
 	if codeFile == "" {
-		fmt.Fprintln(os.Stderr, "请指定激活码文件路径")
-		os.Exit(1)
+		failf("-out must point to an activation file in validate mode")
 	}
 
 	data, err := os.ReadFile(codeFile)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "读取文件失败: %v\n", err)
-		os.Exit(1)
+		failf("read activation file failed: %v", err)
 	}
 
 	actCode, err := license.ParseActivationCode(string(data))
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "解析激活码失败: %v\n", err)
-		os.Exit(1)
+		failf("parse activation code failed: %v", err)
+	}
+	if machineID == "" {
+		machineID = actCode.Payload.MachineID
+	}
+	if err := license.ValidateActivationCodeForMachine(actCode, machineID); err != nil {
+		failf("validate activation code failed: %v", err)
 	}
 
-	store := license.NewStore(".")
-	if err := store.ValidateActivationCode(actCode); err != nil {
-		fmt.Fprintf(os.Stderr, "验证失败: %v\n", err)
-		os.Exit(1)
+	fmt.Println("activation_valid=true")
+	fmt.Printf("product=%s\n", actCode.Payload.Product)
+	fmt.Printf("customer=%s\n", actCode.Payload.Customer)
+	fmt.Printf("machine_id=%s\n", actCode.Payload.MachineID)
+	fmt.Printf("issued_at=%s\n", actCode.Payload.IssuedAt)
+	fmt.Printf("expires_at=%s\n", actCode.Payload.ExpiresAt)
+	fmt.Printf("features=%v\n", actCode.Payload.Features)
+}
+
+func loadPrivateKey(keyFile string) ed25519.PrivateKey {
+	var paths []string
+	if keyFile != "" {
+		paths = append(paths, keyFile)
+	}
+	paths = append(paths,
+		filepath.Join("secrets", "ed25519_key.priv"),
+		filepath.Join("..", "secrets", "ed25519_key.priv"),
+		"ed25519_key.priv",
+		filepath.Join(os.Getenv("USERPROFILE"), ".etl-flow", "ed25519_key.priv"),
+	)
+
+	for _, path := range paths {
+		if path == "" {
+			continue
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			continue
+		}
+		if len(data) != ed25519.PrivateKeySize {
+			failf("invalid private key length in %s: got %d bytes", path, len(data))
+		}
+		return ed25519.PrivateKey(data)
 	}
 
-	fmt.Println("激活码有效")
-	fmt.Printf("  产品: %s\n", actCode.Payload.Product)
-	fmt.Printf("  客户: %s\n", actCode.Payload.Customer)
-	fmt.Printf("  签发: %s\n", actCode.Payload.IssuedAt)
-	fmt.Printf("  过期: %s\n", actCode.Payload.ExpiresAt)
-	fmt.Printf("  功能: %v\n", actCode.Payload.Features)
+	failf("private key not found. Run: license-gen.exe -mode genkey -key secrets\\ed25519_key")
+	return nil
+}
+
+func failf(format string, args ...interface{}) {
+	fmt.Fprintf(os.Stderr, format+"\n", args...)
+	os.Exit(1)
 }

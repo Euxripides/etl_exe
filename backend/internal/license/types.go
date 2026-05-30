@@ -5,6 +5,7 @@ import "encoding/json"
 type ActivationPayload struct {
 	Product          string   `json:"product"`
 	ActivationID     string   `json:"activation_id"`
+	MachineID        string   `json:"machine_id,omitempty"`
 	Customer         string   `json:"customer"`
 	IssuedAt         string   `json:"issued_at"`
 	ExpiresAt        string   `json:"expires_at"`
@@ -29,19 +30,19 @@ type HardwareSnapshot struct {
 }
 
 type LocalLicense struct {
-	Product                  string            `json:"product"`
-	ActivationID             string            `json:"activation_id"`
-	Customer                 string            `json:"customer"`
-	MachineID                string            `json:"machine_id"`
-	HardwareSnapshot         HardwareSnapshot  `json:"hardware_snapshot"`
-	Features                 []string          `json:"features"`
-	ActivatedAt              string            `json:"activated_at"`
-	ActivationCodeIssuedAt   string            `json:"activation_code_issued_at"`
-	ActivationCodeExpiresAt  string            `json:"activation_code_expires_at"`
-	ActivationCodeValidHours int               `json:"activation_code_valid_hours"`
-	LicenseExpiresAt         string            `json:"license_expires_at"`
-	LastRunAt                string            `json:"last_run_at"`
-	LicenseVersion           int               `json:"license_version"`
+	Product                  string           `json:"product"`
+	ActivationID             string           `json:"activation_id"`
+	Customer                 string           `json:"customer"`
+	MachineID                string           `json:"machine_id"`
+	HardwareSnapshot         HardwareSnapshot `json:"hardware_snapshot"`
+	Features                 []string         `json:"features"`
+	ActivatedAt              string           `json:"activated_at"`
+	ActivationCodeIssuedAt   string           `json:"activation_code_issued_at"`
+	ActivationCodeExpiresAt  string           `json:"activation_code_expires_at"`
+	ActivationCodeValidHours int              `json:"activation_code_valid_hours"`
+	LicenseExpiresAt         string           `json:"license_expires_at"`
+	LastRunAt                string           `json:"last_run_at"`
+	LicenseVersion           int              `json:"license_version"`
 }
 
 type LicenseStatus struct {

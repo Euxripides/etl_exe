@@ -2,9 +2,6 @@
 frontend/node_modules/
 frontend/dist/
 
-# Backend build
-build/
-
 # Release
 release/
 
@@ -24,6 +21,11 @@ Thumbs.db
 
 # Build artifacts
 dist/
+tools/
+secrets/
+*.act
+*.priv
+*.pub
 
 # Logs
 logs/

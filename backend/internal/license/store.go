@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 )
@@ -38,8 +39,7 @@ func (s *Store) Load() (*LocalLicense, error) {
 		return nil, fmt.Errorf("读取授权文件失败: %w", err)
 	}
 
-	plaintext, err := dpapiDecrypt(data)
-	if err == nil {
+	if plaintext, err := dpapiDecrypt(data); err == nil {
 		data = plaintext
 	}
 
@@ -58,9 +58,10 @@ func (s *Store) Save(lic *LocalLicense) error {
 	}
 
 	encrypted, err := dpapiEncrypt(data)
-	if err == nil {
-		data = encrypted
+	if err != nil {
+		return ErrSaveFailed
 	}
+	data = encrypted
 
 	os.MkdirAll(s.Dir, 0755)
 	if err := os.WriteFile(s.LicensePath(), data, 0644); err != nil {
@@ -98,8 +99,9 @@ func (s *Store) cachedMachineID() string {
 }
 
 func (s *Store) Status(lic *LocalLicense) *LicenseStatus {
+	currentMachineID := s.cachedMachineID()
 	status := &LicenseStatus{
-		MachineCode: s.cachedMachineID(),
+		MachineCode: currentMachineID,
 	}
 
 	if lic == nil {
@@ -112,7 +114,7 @@ func (s *Store) Status(lic *LocalLicense) *LicenseStatus {
 	if lic.LastRunAt != "" {
 		lastRun, err := time.Parse("2006-01-02 15:04:05", lic.LastRunAt)
 		if err == nil {
-			if time.Now().Add(-5 * time.Minute).Before(lastRun) && time.Now().Before(lastRun) {
+			if time.Now().Add(-5*time.Minute).Before(lastRun) && time.Now().Before(lastRun) {
 				status.OK = true
 				status.Licensed = false
 				status.Reason = "TIME_ANOMALY"
@@ -123,14 +125,20 @@ func (s *Store) Status(lic *LocalLicense) *LicenseStatus {
 
 	status.Licensed = true
 	status.Customer = lic.Customer
-	status.MachineMatched = true
 	status.Features = lic.Features
 	status.LicenseExpiresAt = lic.LicenseExpiresAt
 	status.OK = true
 
+	status.MachineMatched = lic.MachineID == "" || strings.EqualFold(lic.MachineID, currentMachineID)
+	if !status.MachineMatched {
+		status.Licensed = false
+		status.Reason = ErrMachineMismatch.Code
+		return status
+	}
+
 	if lic.LicenseExpiresAt != "" {
-		expiresAt, err := time.Parse("2006-01-02 15:04:05", lic.LicenseExpiresAt)
-		if err == nil && time.Now().After(expiresAt) {
+		expiresAt, ok := parseLicenseTime(lic.LicenseExpiresAt)
+		if ok && time.Now().After(expiresAt) {
 			status.OK = true
 			status.Licensed = false
 			status.Reason = "LICENSE_EXPIRED"
@@ -141,6 +149,10 @@ func (s *Store) Status(lic *LocalLicense) *LicenseStatus {
 }
 
 func (s *Store) ValidateActivationCode(code *ActivationCode) error {
+	return ValidateActivationCodeForMachine(code, s.cachedMachineID())
+}
+
+func ValidateActivationCodeForMachine(code *ActivationCode, machineID string) error {
 	if code == nil {
 		return ErrInvalidFormat
 	}
@@ -151,6 +163,10 @@ func (s *Store) ValidateActivationCode(code *ActivationCode) error {
 
 	if !VerifySignature(code) {
 		return ErrInvalidSignature
+	}
+
+	if code.Payload.MachineID != "" && !strings.EqualFold(code.Payload.MachineID, machineID) {
+		return ErrMachineMismatch
 	}
 
 	now := time.Now()
@@ -193,7 +209,7 @@ func (s *Store) Activate(code *ActivationCode) (*LocalLicense, error) {
 		return nil, err
 	}
 
-	machineID := GenerateMachineID()
+	machineID := s.cachedMachineID()
 	hw := CollectHardwareInfo()
 
 	lic := &LocalLicense{
@@ -217,6 +233,21 @@ func (s *Store) Activate(code *ActivationCode) (*LocalLicense, error) {
 	}
 
 	return lic, nil
+}
+
+func parseLicenseTime(value string) (time.Time, bool) {
+	layouts := []string{
+		time.RFC3339,
+		"2006-01-02 15:04:05",
+		"2006-01-02",
+	}
+	for _, layout := range layouts {
+		parsed, err := time.Parse(layout, value)
+		if err == nil {
+			return parsed, true
+		}
+	}
+	return time.Time{}, false
 }
 
 func GenerateMachineID() string {

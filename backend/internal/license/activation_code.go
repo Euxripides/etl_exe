@@ -10,57 +10,70 @@ import (
 	"time"
 )
 
-func GenerateActivationCode(customer string, validHours int, privateKey ed25519.PrivateKey) (*ActivationCode, string, error) {
+func GenerateActivationCode(customer, machineID string, validHours int, licenseExpiresAt string, privateKey ed25519.PrivateKey) (*ActivationCode, string, error) {
 	now := time.Now()
 	issuedAt := now.Format(time.RFC3339)
 	expiresAt := now.Add(time.Duration(validHours) * time.Hour).Format(time.RFC3339)
 
 	nonce := make([]byte, 16)
-	rand.Read(nonce)
-
-	activationID := fmt.Sprintf("ACT-%s-%04d", now.Format("20060102"), 1)
+	if _, err := rand.Read(nonce); err != nil {
+		return nil, "", err
+	}
+	if licenseExpiresAt == "" {
+		licenseExpiresAt = "2099-12-31T23:59:59+08:00"
+	}
 
 	payload := ActivationPayload{
 		Product:          "etl-flow",
-		ActivationID:     activationID,
+		ActivationID:     fmt.Sprintf("ACT-%s-%04d", now.Format("20060102"), 1),
+		MachineID:        machineID,
 		Customer:         customer,
 		IssuedAt:         issuedAt,
 		ExpiresAt:        expiresAt,
 		ValidHours:       validHours,
 		Features:         []string{"flow_graph"},
-		LicenseExpiresAt: "2099-12-31T23:59:59+08:00",
+		LicenseExpiresAt: licenseExpiresAt,
 		Nonce:            fmt.Sprintf("%x", nonce),
 	}
 
-	payloadBytes, err := json.Marshal(payload)
+	code, err := SignActivationPayload(payload, privateKey)
 	if err != nil {
 		return nil, "", err
 	}
 
-	sig := ed25519.Sign(privateKey, payloadBytes)
-	signature := base64.StdEncoding.EncodeToString(sig)
-
-	code := &ActivationCode{
-		Payload:   payload,
-		Signature: signature,
+	formatted, err := EncodeActivationCode(code)
+	if err != nil {
+		return nil, "", err
 	}
-
-	codeBytes, _ := json.Marshal(code)
-	encoded := base64.RawURLEncoding.EncodeToString(codeBytes)
-
-	formatted := formatActivationCode(encoded)
 
 	return code, formatted, nil
 }
 
-func formatActivationCode(encoded string) string {
+func SignActivationPayload(payload ActivationPayload, privateKey ed25519.PrivateKey) (*ActivationCode, error) {
+	payloadBytes, err := json.Marshal(payload)
+	if err != nil {
+		return nil, err
+	}
+
+	sig := ed25519.Sign(privateKey, payloadBytes)
+	return &ActivationCode{
+		Payload:   payload,
+		Signature: base64.StdEncoding.EncodeToString(sig),
+	}, nil
+}
+
+func EncodeActivationCode(code *ActivationCode) (string, error) {
+	codeBytes, err := json.Marshal(code)
+	if err != nil {
+		return "", err
+	}
+	encoded := base64.RawURLEncoding.EncodeToString(codeBytes)
+	return FormatActivationCode(encoded), nil
+}
+
+func FormatActivationCode(encoded string) string {
 	const prefix = "ETL-ACT-"
 	const chunkSize = 4
-
-	maxLen := 24
-	if len(encoded) > maxLen {
-		encoded = encoded[:maxLen]
-	}
 
 	var parts []string
 	for i := 0; i < len(encoded); i += chunkSize {
@@ -75,14 +88,29 @@ func formatActivationCode(encoded string) string {
 }
 
 func ParseActivationCode(input string) (*ActivationCode, error) {
-	input = strings.TrimPrefix(input, "ETL-ACT-")
-	input = strings.ReplaceAll(input, "-", "")
+	input = strings.TrimSpace(input)
 
-	data, err := base64.RawURLEncoding.DecodeString(input)
-	if err != nil {
-		data, err = base64.StdEncoding.DecodeString(input)
+	var data []byte
+	if strings.HasPrefix(input, "ETL-ACT-") {
+		encoded := strings.TrimPrefix(input, "ETL-ACT-")
+		encoded = strings.NewReplacer("-", "", " ", "", "\r", "", "\n", "", "\t", "").Replace(encoded)
+
+		decoded, err := base64.RawURLEncoding.DecodeString(encoded)
 		if err != nil {
-			data = []byte(input)
+			decoded, err = base64.StdEncoding.DecodeString(encoded)
+			if err != nil {
+				return nil, ErrInvalidFormat
+			}
+		}
+		data = decoded
+	} else {
+		var err error
+		data, err = base64.RawURLEncoding.DecodeString(input)
+		if err != nil {
+			data, err = base64.StdEncoding.DecodeString(input)
+			if err != nil {
+				data = []byte(input)
+			}
 		}
 	}
 
@@ -90,10 +118,10 @@ func ParseActivationCode(input string) (*ActivationCode, error) {
 	if err := json.Unmarshal(data, &code); err != nil {
 		var direct struct {
 			Payload   ActivationPayload `json:"payload"`
-			Signature string             `json:"signature"`
+			Signature string            `json:"signature"`
 		}
 		if err := json.Unmarshal(data, &direct); err != nil {
-			return nil, fmt.Errorf("解析激活码失败: %w", err)
+			return nil, fmt.Errorf("parse activation code failed: %w", err)
 		}
 		code = ActivationCode(direct)
 	}

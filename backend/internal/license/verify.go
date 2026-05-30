@@ -3,15 +3,11 @@ package license
 import (
 	"crypto/ed25519"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 )
 
-var publicKey = ed25519.PublicKey{
-	0x6c, 0x6f, 0x63, 0x6b, 0x65, 0x64, 0x20, 0x69,
-	0x6e, 0x20, 0x74, 0x68, 0x65, 0x20, 0x76, 0x61,
-	0x75, 0x6c, 0x74, 0x20, 0x6f, 0x66, 0x20, 0x74,
-	0x68, 0x65, 0x20, 0x67, 0x6f, 0x64, 0x73, 0x0a,
-}
+var publicKeyHex = "6c6f636b656420696e20746865207661756c74206f662074686520676f64730a"
 
 func VerifySignature(code *ActivationCode) bool {
 	payloadBytes, err := json.Marshal(code.Payload)
@@ -19,12 +15,17 @@ func VerifySignature(code *ActivationCode) bool {
 		return false
 	}
 
-	sig, err := base64.StdEncoding.DecodeString(code.Signature)
+	sig, err := decodeSignature(code.Signature)
 	if err != nil {
 		return false
 	}
 
-	return ed25519.Verify(publicKey, payloadBytes, sig)
+	publicKeyBytes, err := hex.DecodeString(publicKeyHex)
+	if err != nil || len(publicKeyBytes) != ed25519.PublicKeySize {
+		return false
+	}
+
+	return ed25519.Verify(ed25519.PublicKey(publicKeyBytes), payloadBytes, sig)
 }
 
 func SignPayload(payload interface{}, privateKey ed25519.PrivateKey) (string, error) {
@@ -35,4 +36,12 @@ func SignPayload(payload interface{}, privateKey ed25519.PrivateKey) (string, er
 
 	sig := ed25519.Sign(privateKey, payloadBytes)
 	return base64.StdEncoding.EncodeToString(sig), nil
+}
+
+func decodeSignature(signature string) ([]byte, error) {
+	sig, err := base64.StdEncoding.DecodeString(signature)
+	if err == nil && len(sig) == ed25519.SignatureSize {
+		return sig, nil
+	}
+	return hex.DecodeString(signature)
 }
