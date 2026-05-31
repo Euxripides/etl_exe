@@ -5,6 +5,7 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -34,8 +35,44 @@ type FlowSession struct {
 }
 
 type SessionStore struct {
-	mu       sync.RWMutex
-	sessions map[string]*FlowSession
+	mu          sync.RWMutex
+	sessions    map[string]*FlowSession
+	persistPath string
+}
+
+func NewSessionStore(persistPath string) *SessionStore {
+	s := &SessionStore{
+		sessions:    make(map[string]*FlowSession),
+		persistPath: persistPath,
+	}
+	s.load()
+	return s
+}
+
+func (s *SessionStore) load() {
+	data, err := os.ReadFile(s.persistPath)
+	if err != nil {
+		return
+	}
+	var sessions map[string]*FlowSession
+	if err := json.Unmarshal(data, &sessions); err != nil {
+		return
+	}
+	s.sessions = sessions
+	for _, fs := range s.sessions {
+		fs.Rows = nil // Rows are not persisted
+	}
+}
+
+func (s *SessionStore) save() {
+	s.mu.RLock()
+	data, err := json.Marshal(s.sessions)
+	s.mu.RUnlock()
+	if err != nil {
+		return
+	}
+	os.MkdirAll(filepath.Dir(s.persistPath), 0755)
+	os.WriteFile(s.persistPath, data, 0644)
 }
 
 func (s *SessionStore) Get(id string) (*FlowSession, bool) {
@@ -47,8 +84,9 @@ func (s *SessionStore) Get(id string) (*FlowSession, bool) {
 
 func (s *SessionStore) Set(id string, fs *FlowSession) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	s.sessions[id] = fs
+	s.mu.Unlock()
+	s.save()
 }
 
 func (s *SessionStore) Delete(id string) {
@@ -86,7 +124,7 @@ func RegisterRoutes(r *gin.Engine, cfg *config.Config, ls *license.Store, lic *l
 		licErr:         licErr,
 		log:            log,
 		mapping:        flow.NewMappingStore(filepath.Join(cfg.DataDir, "mapping_rules.json")),
-		store:          &SessionStore{sessions: make(map[string]*FlowSession)},
+		store:          NewSessionStore(filepath.Join(cfg.DataDir, "sessions.json")),
 		directionStore: flow.NewDirectionStore(filepath.Join(cfg.DataDir, "direction_aliases.json")),
 	}
 
@@ -110,6 +148,7 @@ func RegisterRoutes(r *gin.Engine, cfg *config.Config, ls *license.Store, lic *l
 		api.GET("/license/status", h.GetLicenseStatus)
 		api.POST("/license/activate", h.ActivateLicense)
 		api.POST("/license/import-activation", h.ImportActivationFile)
+		api.POST("/license/deactivate", h.DeactivateLicense)
 
 		protected := api.Group("")
 		protected.Use(h.LicenseRequired())
@@ -234,16 +273,35 @@ func (h *Handler) ImportActivationFile(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"ok": true, "message": "激活成功"})
 }
 
+func (h *Handler) DeactivateLicense(c *gin.Context) {
+	if err := h.ls.Delete(); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"ok": false, "detail": "删除授权文件失败: " + err.Error()})
+		return
+	}
+	h.lic = nil
+	h.licErr = nil
+	h.log.Info().Msg("授权已注销")
+	c.JSON(http.StatusOK, gin.H{"ok": true, "message": "已注销"})
+}
+
 func (h *Handler) LicenseRequired() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		if h.lic == nil {
-			c.JSON(http.StatusForbidden, gin.H{"detail": "当前设备未授权，请先激活"})
+			c.JSON(http.StatusForbidden, gin.H{
+				"detail":         "当前设备未授权，请先激活",
+				"reason":         "LICENSE_REQUIRED",
+				"machineMatched": false,
+			})
 			c.Abort()
 			return
 		}
 		status := h.ls.Status(h.lic)
 		if !status.Licensed {
-			c.JSON(http.StatusForbidden, gin.H{"detail": "授权不可用: " + status.Reason})
+			c.JSON(http.StatusForbidden, gin.H{
+				"detail":         "授权不可用: " + status.Reason,
+				"reason":         status.Reason,
+				"machineMatched": status.MachineMatched,
+			})
 			c.Abort()
 			return
 		}
@@ -605,12 +663,13 @@ func (h *Handler) HandleFlowHistoryList(c *gin.Context) {
 	items := make([]gin.H, 0, len(sessions))
 	for _, fs := range sessions {
 		items = append(items, gin.H{
-			"job_id":    fs.ID,
-			"name":      coalesce(fs.Filename, strings.Join(fs.Files, ", ")),
-			"rows":      fs.TotalRows,
-			"nodes":     fs.Nodes,
-			"edges":     fs.Edges,
+			"job_id":     fs.ID,
+			"name":       coalesce(fs.Filename, strings.Join(fs.Files, ", ")),
+			"rows":       fs.TotalRows,
+			"nodes":      fs.Nodes,
+			"edges":      fs.Edges,
 			"created_at": fs.CreatedAt.Format(time.RFC3339),
+			"updated_at": fs.CreatedAt.Unix(),
 		})
 	}
 	c.JSON(http.StatusOK, gin.H{"ok": true, "items": items})

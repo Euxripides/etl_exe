@@ -1,0 +1,4 @@
+# Start:  cmd /c E:\codex\etl_exe\start.bat
+# Stop:   cmd /c E:\codex\etl_exe\stop.bat
+# Check:  curl -s --max-time 5 http://127.0.0.1:15978/api/health
+# Build:  cd E:/codex/etl_exe/backend && go build -o ../dist/etl-flow.exe -ldflags="-s -w" ./cmd/etl-flow

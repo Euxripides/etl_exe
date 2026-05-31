@@ -1,6 +1,7 @@
 package flow
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/csv"
 	"fmt"
@@ -72,47 +73,62 @@ func decodeReader(r io.Reader, enc string) (io.Reader, error) {
 }
 
 func (r *CSVFileReader) ReadAll() ([]RawRow, []error) {
-	data, err := os.ReadFile(r.Path)
+	f, err := os.Open(r.Path)
 	if err != nil {
-		return nil, []error{fmt.Errorf("读取文件失败: %w", err)}
+		return nil, []error{fmt.Errorf("打开文件失败: %w", err)}
 	}
+	defer f.Close()
 
 	enc := r.Encoding
 	if enc == "" {
-		enc = detectEncoding(data)
+		const peekSize = 4096
+		peek := make([]byte, peekSize)
+		n, _ := io.ReadFull(f, peek)
+		if n == 0 {
+			return nil, []error{fmt.Errorf("文件为空")}
+		}
+		enc = detectEncoding(peek[:n])
+		if _, err := f.Seek(0, io.SeekStart); err != nil {
+			return nil, []error{fmt.Errorf("文件定位失败: %w", err)}
+		}
 	}
 
-	reader := bytes.NewReader(data)
-	decoded, err := decodeReader(reader, enc)
+	decoded, err := decodeReader(f, enc)
 	if err != nil {
 		return nil, []error{fmt.Errorf("解码失败: %w", err)}
 	}
 
-	csvReader := csv.NewReader(decoded)
+	br := bufio.NewReaderSize(decoded, 64*1024)
+
+	csvReader := csv.NewReader(br)
 	csvReader.LazyQuotes = true
 	csvReader.TrimLeadingSpace = true
 
-	records, err := csvReader.ReadAll()
+	headerRecord, err := csvReader.Read()
 	if err != nil {
-		return nil, []error{fmt.Errorf("CSV解析失败: %w", err)}
+		return nil, []error{fmt.Errorf("读取CSV表头失败: %w", err)}
 	}
 
-	if len(records) < 2 {
-		return nil, []error{fmt.Errorf("文件为空或只有表头")}
-	}
-
-	headers := make([]string, len(records[0]))
-	for i, h := range records[0] {
+	headers := make([]string, len(headerRecord))
+	for i, h := range headerRecord {
 		headers[i] = strings.TrimSpace(h)
 	}
 
 	var rows []RawRow
 	var errs []error
+	for {
+		record, err := csvReader.Read()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			errs = append(errs, fmt.Errorf("CSV行解析错误: %w", err))
+			continue
+		}
 
-	for i := 1; i < len(records); i++ {
 		row := make(RawRow)
 		hasData := false
-		for j, val := range records[i] {
+		for j, val := range record {
 			if j < len(headers) {
 				trimmed := strings.TrimSpace(val)
 				row[headers[j]] = trimmed
@@ -126,11 +142,31 @@ func (r *CSVFileReader) ReadAll() ([]RawRow, []error) {
 		}
 	}
 
+	if len(rows) == 0 && len(errs) == 0 {
+		return nil, []error{fmt.Errorf("文件为空或只有表头")}
+	}
+
 	return rows, errs
 }
 
 type ExcelFileReader struct {
 	Path string
+}
+
+func isHeaderRow(row []string, headers []string) bool {
+	if len(row) == 0 || len(headers) == 0 {
+		return false
+	}
+	matchCount := 0
+	for i, val := range row {
+		if i >= len(headers) {
+			break
+		}
+		if strings.TrimSpace(val) == headers[i] {
+			matchCount++
+		}
+	}
+	return matchCount > 0 && matchCount*2 >= len(headers)
 }
 
 func (r *ExcelFileReader) ReadAll() ([]RawRow, []error) {
@@ -145,37 +181,48 @@ func (r *ExcelFileReader) ReadAll() ([]RawRow, []error) {
 		return nil, []error{fmt.Errorf("Excel文件没有工作表")}
 	}
 
-	rows, err := f.GetRows(sheets[0])
-	if err != nil {
-		return nil, []error{fmt.Errorf("读取工作表失败: %w", err)}
-	}
-
-	if len(rows) < 2 {
-		return nil, []error{fmt.Errorf("文件为空或只有表头")}
-	}
-
-	headers := make([]string, len(rows[0]))
-	for i, h := range rows[0] {
-		headers[i] = strings.TrimSpace(h)
-	}
-
+	var headers []string
 	var result []RawRow
 
-	for i := 1; i < len(rows); i++ {
-		row := make(RawRow)
-		hasData := false
-		for j, val := range rows[i] {
-			if j < len(headers) {
-				trimmed := strings.TrimSpace(val)
-				row[headers[j]] = trimmed
-				if trimmed != "" {
-					hasData = true
+	for _, sheet := range sheets {
+		sheetRows, err := f.GetRows(sheet)
+		if err != nil {
+			continue
+		}
+		if len(sheetRows) < 2 || len(sheetRows[0]) == 0 {
+			continue
+		}
+
+		startIdx := 1
+		if len(headers) == 0 {
+			headers = make([]string, len(sheetRows[0]))
+			for i, h := range sheetRows[0] {
+				headers[i] = strings.TrimSpace(h)
+			}
+		} else if !isHeaderRow(sheetRows[0], headers) {
+			startIdx = 0
+		}
+
+		for i := startIdx; i < len(sheetRows); i++ {
+			row := make(RawRow)
+			hasData := false
+			for j, val := range sheetRows[i] {
+				if j < len(headers) {
+					trimmed := strings.TrimSpace(val)
+					row[headers[j]] = trimmed
+					if trimmed != "" {
+						hasData = true
+					}
 				}
 			}
+			if hasData {
+				result = append(result, row)
+			}
 		}
-		if hasData {
-			result = append(result, row)
-		}
+	}
+
+	if len(result) == 0 {
+		return nil, []error{fmt.Errorf("文件为空或只有表头")}
 	}
 
 	return result, nil

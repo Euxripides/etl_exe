@@ -5,6 +5,7 @@ import {
   Input,
   Layout,
   message,
+  Modal,
   Typography,
   Upload,
 } from "antd";
@@ -26,16 +27,34 @@ dayjs.locale("zh-cn");
 export function App() {
   const [licensed, setLicensed] = useState<boolean | null>(null);
   const [machineCode, setMachineCode] = useState("");
+  const [statusReason, setStatusReason] = useState("");
   const [activationCode, setActivationCode] = useState("");
   const [activating, setActivating] = useState(false);
 
+  const [generatingMC, setGeneratingMC] = useState(false);
+  const [showExpiredModal, setShowExpiredModal] = useState(false);
+
+  async function fetchStatus(silent = false) {
+    if (!silent) setGeneratingMC(true);
+    try {
+      const { payload } = await getJson<{ licensed: boolean; machineCode?: string; reason?: string }>("/api/license/status", "检查授权状态失败");
+      setLicensed(payload.licensed);
+      setMachineCode(payload.machineCode || "");
+      setStatusReason(payload.reason || "");
+      if (!payload.licensed && payload.reason === "LICENSE_EXPIRED") {
+        setShowExpiredModal(true);
+      }
+    } catch {
+      if (!silent) setLicensed(false);
+    } finally {
+      if (!silent) setGeneratingMC(false);
+    }
+  }
+
   useEffect(() => {
-    getJson<{ licensed: boolean; machineCode?: string }>("/api/license/status", "检查授权状态失败")
-      .then(({ payload }) => {
-        setLicensed(payload.licensed);
-        setMachineCode(payload.machineCode || "");
-      })
-      .catch(() => setLicensed(false));
+    fetchStatus();
+    const timer = setInterval(() => fetchStatus(true), 3600000);
+    return () => clearInterval(timer);
   }, []);
 
   async function handleActivate() {
@@ -83,17 +102,28 @@ export function App() {
   }
 
   if (!licensed) {
+    const isMachineMismatch = statusReason === "MACHINE_MISMATCH";
+    const isTimeAnomaly = statusReason === "TIME_ANOMALY";
     return (
       <ConfigProvider locale={zhCN}>
         <div style={{ display: "flex", justifyContent: "center", alignItems: "center", height: "100vh", background: "#f0f2f5" }}>
           <div style={{ background: "#fff", padding: 40, borderRadius: 8, boxShadow: "0 2px 8px rgba(0,0,0,0.1)", width: 420 }}>
             <h2 style={{ textAlign: "center", marginBottom: 24 }}>激活</h2>
-            {machineCode && (
-              <div style={{ marginBottom: 16 }}>
-                <Text type="secondary">机器码：</Text>
-                <Paragraph copyable code style={{ fontSize: 12 }}>{machineCode}</Paragraph>
+            {isMachineMismatch && (
+              <div style={{ marginBottom: 12, padding: "8px 12px", background: "#fff7e6", border: "1px solid #ffd591", borderRadius: 6, fontSize: 13, color: "#ad6800" }}>
+                授权文件与当前设备不匹配。请复制下方机器码，重新获取激活码后激活。
               </div>
             )}
+            {isTimeAnomaly && (
+              <div style={{ marginBottom: 12, padding: "8px 12px", background: "#fff1f0", border: "1px solid #ffa39e", borderRadius: 6, fontSize: 13, color: "#a8071a" }}>
+                系统时间异常，请将系统时间调整为正确时间后重新激活。
+              </div>
+            )}
+            <div style={{ marginBottom: 16 }}>
+              <Text type="secondary">机器码：</Text>
+              <Paragraph copyable code style={{ fontSize: 12, marginBottom: 4 }}>{machineCode || "加载中..."}</Paragraph>
+              <Button size="small" loading={generatingMC} onClick={() => fetchStatus()}>生成机器码</Button>
+            </div>
             <Input.Password
               placeholder="输入激活码"
               value={activationCode}
@@ -107,6 +137,18 @@ export function App() {
             <Upload accept=".lic,.key,.txt" showUploadList={false} beforeUpload={(file) => { handleImportActivation(file); return false; }}>
               <Button block>导入激活文件</Button>
             </Upload>
+            <Modal
+              title="授权已过期"
+              open={showExpiredModal}
+              closable={false}
+              footer={[
+                <Button key="ok" type="primary" onClick={() => setShowExpiredModal(false)}>
+                  确定
+                </Button>,
+              ]}
+            >
+              <p>您的授权已过期，请重新输入授权码进行激活。</p>
+            </Modal>
           </div>
         </div>
       </ConfigProvider>

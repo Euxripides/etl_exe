@@ -70,11 +70,15 @@ func getDiskSerial() string {
 	if err != nil {
 		return ""
 	}
-	lines := strings.Split(string(out), "\n")
-	if len(lines) >= 2 {
-		return strings.TrimSpace(lines[1])
+	var serials []string
+	for _, line := range strings.Split(string(out), "\n") {
+		s := strings.TrimSpace(line)
+		if s != "" && !strings.EqualFold(s, "SerialNumber") {
+			serials = append(serials, s)
+		}
 	}
-	return ""
+	sort.Strings(serials)
+	return strings.Join(serials, ",")
 }
 
 func getCPUID() string {
@@ -110,9 +114,14 @@ func getMachineGUID() string {
 }
 
 func getMACAddresses() []string {
-	out, err := execWithTimeout("getmac", "/FO", "CSV", "/NH")
+	out, err := execWithTimeout("getmac", "/FO", "CSV", "/NH", "/V")
 	if err != nil {
 		return nil
+	}
+
+	virtualKeywords := []string{
+		"TAP", "VPN", "TUNNEL", "WINTUN", "VIRTUAL",
+		"HYPER-V", "VMWARE", "VBOX", "LOOPBACK", "BLUETOOTH",
 	}
 
 	var macs []string
@@ -122,13 +131,26 @@ func getMACAddresses() []string {
 			continue
 		}
 		parts := strings.Split(line, ",")
-		if len(parts) >= 1 {
-			mac := strings.Trim(parts[0], "\"")
-			mac = strings.ToUpper(strings.ReplaceAll(mac, "-", ""))
-			if mac != "" && len(mac) == 12 {
-				macs = append(macs, mac)
+		if len(parts) < 3 {
+			continue
+		}
+		connName := strings.ToUpper(strings.Trim(parts[0], "\""))
+		mac := strings.Trim(parts[2], "\"")
+		mac = strings.ToUpper(strings.ReplaceAll(mac, "-", ""))
+		if mac == "" || len(mac) != 12 {
+			continue
+		}
+		skip := false
+		for _, kw := range virtualKeywords {
+			if strings.Contains(connName, kw) {
+				skip = true
+				break
 			}
 		}
+		if skip {
+			continue
+		}
+		macs = append(macs, mac)
 	}
 	return macs
 }

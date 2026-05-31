@@ -7,7 +7,7 @@ import (
 	"encoding/json"
 )
 
-var publicKeyHex = "6c6f636b656420696e20746865207661756c74206f662074686520676f64730a"
+var publicKeyHex = "2e6fb6a20d8df9ae85015c6a9623fb6e5b4c4df29dc2f7ea2fe3f9206810c0d8"
 
 func VerifySignature(code *ActivationCode) bool {
 	payloadBytes, err := json.Marshal(code.Payload)

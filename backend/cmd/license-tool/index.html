@@ -1,0 +1,129 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ETL Flow 激活码生成工具</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;background:#f0f2f5;min-height:100vh;display:flex;justify-content:center;align-items:flex-start;padding:40px 20px}
+.container{background:#fff;border-radius:8px;box-shadow:0 2px 8px rgba(0,0,0,.1);padding:32px;width:100%;max-width:560px}
+h1{font-size:20px;text-align:center;margin-bottom:24px;color:#1a1a1a}
+.form-group{margin-bottom:16px}
+.form-group label{display:block;margin-bottom:4px;font-size:13px;color:#555;font-weight:500}
+.form-group input,.form-group select{width:100%;padding:8px 12px;border:1px solid #d9d9d9;border-radius:4px;font-size:14px;outline:none;transition:border-color .2s}
+.form-group input:focus,.form-group select:focus{border-color:#4096ff;box-shadow:0 0 0 2px rgba(5,145,255,.1)}
+.form-row{display:flex;gap:12px}
+.form-row .form-group{flex:1}
+.checkbox{margin-bottom:16px;display:flex;align-items:center;gap:8px;font-size:13px;color:#555}
+.btn{width:100%;padding:10px;background:#1677ff;color:#fff;border:none;border-radius:4px;font-size:14px;cursor:pointer;font-weight:500;transition:background .2s}
+.btn:hover{background:#4096ff}
+.btn:disabled{background:#a0c4ff;cursor:not-allowed}
+.result{margin-top:20px;padding:16px;background:#f6ffed;border:1px solid #b7eb8f;border-radius:4px;display:none}
+.result.show{display:block}
+.result h3{font-size:14px;color:#52c41a;margin-bottom:8px}
+.result .code{font-family:monospace;font-size:13px;word-break:break-all;background:#fff;padding:10px;border-radius:4px;border:1px solid #d9d9d9;margin-bottom:8px;user-select:all}
+.result .info{font-size:12px;color:#666;line-height:1.8}
+.result .copy-btn{margin-top:8px;padding:6px 16px;font-size:12px;background:#fff;border:1px solid #52c41a;color:#52c41a;border-radius:4px;cursor:pointer}
+.result .copy-btn:hover{background:#52c41a;color:#fff}
+.error{margin-top:20px;padding:12px;background:#fff2f0;border:1px solid #ffccc7;border-radius:4px;color:#ff4d4f;font-size:13px;display:none}
+.error.show{display:block}
+.note{font-size:12px;color:#999;margin-top:4px}
+.hint{font-size:12px;color:#888;margin-top:12px;text-align:center}
+</style>
+</head>
+<body>
+<div class="container">
+  <h1>ETL Flow 激活码生成工具</h1>
+  <div class="form-group">
+    <label>客户名称</label>
+    <input id="customer" placeholder="例如：某某公司">
+  </div>
+  <div class="form-group">
+    <label>机器码</label>
+    <input id="machine" placeholder="从软件激活界面复制机器码">
+  </div>
+  <div class="form-row">
+    <div class="form-group">
+      <label>激活码有效期（小时）</label>
+      <input id="validHours" type="number" value="8760" min="1">
+      <div class="note">8760 小时 ≈ 1 年</div>
+    </div>
+    <div class="form-group">
+      <label>许可证到期时间</label>
+      <input id="licenseExpires" value="2099-12-31T23:59:59+08:00">
+      <div class="note">格式：YYYY-MM-DDTHH:mm:ss+08:00</div>
+    </div>
+  </div>
+  <div class="checkbox">
+    <input type="checkbox" id="allowAnyMachine">
+    <label for="allowAnyMachine" style="display:inline;margin-bottom:0">不绑定机器码（仅用于测试）</label>
+  </div>
+  <button class="btn" id="generateBtn" onclick="generate()">生成激活码</button>
+  <div class="result" id="result">
+    <h3>生成成功</h3>
+    <div class="code" id="codeText"></div>
+    <button class="copy-btn" onclick="copyCode()">复制激活码</button>
+    <div class="info" id="infoText" style="margin-top:8px"></div>
+  </div>
+  <div class="error" id="error"></div>
+  <div class="hint">私钥文件需放置在 secrets\ed25519_key.priv</div>
+</div>
+<script>
+async function generate(){
+  var btn=document.getElementById("generateBtn");
+  var result=document.getElementById("result");
+  var error=document.getElementById("error");
+  result.classList.remove("show");
+  error.classList.remove("show");
+  btn.disabled=true;
+  btn.textContent="生成中...";
+  try{
+    var resp=await fetch("/api/generate",{
+      method:"POST",
+      headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({
+        customer:document.getElementById("customer").value.trim()||"Test User",
+        machine_id:document.getElementById("machine").value.trim(),
+        valid_hours:parseInt(document.getElementById("validHours").value)||8760,
+        license_expires:document.getElementById("licenseExpires").value.trim(),
+        allow_any_machine:document.getElementById("allowAnyMachine").checked,
+      })
+    });
+    var data=await resp.json();
+    if(!resp.ok||!data.ok){
+      error.textContent=data.error||"生成失败";
+      error.classList.add("show");
+      return;
+    }
+    document.getElementById("codeText").textContent=data.activation_code;
+    document.getElementById("infoText").innerHTML=
+      "激活ID："+data.activation_id+"<br>"+
+      "客户："+data.customer+"<br>"+
+      "机器码："+(data.machine_id||"(未绑定)")+"<br>"+
+      "签发时间："+data.issued_at+"<br>"+
+      "激活码到期："+data.expires_at+"<br>"+
+      "许可证到期："+data.license_expires_at+"<br>"+
+      "文件保存至："+data.file;
+    result.classList.add("show");
+  }catch(e){
+    error.textContent="请求失败："+e.message;
+    error.classList.add("show");
+  }finally{
+    btn.disabled=false;
+    btn.textContent="生成激活码";
+  }
+}
+function copyCode(){
+  var code=document.getElementById("codeText").textContent;
+  navigator.clipboard.writeText(code).then(function(){
+    var btn=event.target;
+    btn.textContent="已复制";
+    setTimeout(function(){btn.textContent="复制激活码"},2000);
+  }).catch(function(){
+    prompt("请手动复制：",code);
+  });
+}
+</script>
+</body>
+</html>

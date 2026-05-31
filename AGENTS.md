@@ -1,5 +1,7 @@
 # ETL Flow — Agent Guide
 
+> **NO POWERSHELL**: PowerShell hangs forever in this environment. Use `cmd` for process management and `curl` for health checks. Copy commands from the Service Management table below.
+
 ## Build & Run
 
 All PowerShell scripts in `build/` assume `E:\codex\etl_exe` as project root (hardcoded; cannot run from other directories).
@@ -65,18 +67,26 @@ npm run dev  # proxied to backend at 127.0.0.1:15978
 - Always stop the old process before restarting.
 - All HTTP tests must set `TimeoutSec` (≤ 5s).
 
-### Service Management Scripts
+### Service Management
 
-**CRITICAL: PowerShell.exe hangs forever when called by AI agents. The `start-etl-flow.ps1` script solves this by calling `Stop-Process -Id $PID` at the end to self-terminate. The agent may see a non-zero exit code — this is EXPECTED and means the script worked. The etl-flow service runs independently.**
+**Before starting: always check health first. If service is already running, skip start.**
+
+```bash
+# Check first
+curl -s --max-time 5 http://127.0.0.1:15978/api/health
+
+# Only if health check fails: start
+cmd /c E:\codex\etl_exe\start.bat
+```
 
 | Action | Command |
 |--------|---------|
-| Build + Restart | `powershell -NoLogo -NonInteractive -NoProfile -File "E:\codex\etl_exe\scripts\rebuild-and-start.ps1"` |
-| Start only | `powershell -NoLogo -NonInteractive -NoProfile -File "E:\codex\etl_exe\scripts\start-etl-flow.ps1"` |
-| Stop | `powershell -NoLogo -NonInteractive -NoProfile -File "E:\codex\etl_exe\scripts\stop-etl-flow.ps1"` |
-| Check | `cmd /c "powershell -NoLogo -NonInteractive -NoProfile -File E:\codex\etl_exe\scripts\check-etl-flow.ps1"` |
+| Check health | `curl -s --max-time 5 http://127.0.0.1:15978/api/health` |
+| Start (if needed) | `cmd /c E:\codex\etl_exe\start.bat` |
+| Stop | `cmd /c E:\codex\etl_exe\stop.bat` |
+| Build | `cd E:/codex/etl_exe/backend && go build -o ../dist/etl-flow.exe -ldflags="-s -w" ./cmd/etl-flow` |
 
-**Why Stop-Process self-terminate**: PowerShell.exe hangs forever when called by AI agent terminals. The start script calls `Stop-Process -Id $PID -Force` at the end to self-terminate. The agent may see an error/non-zero exit — this is EXPECTED, the etl-flow service started successfully and runs independently. For the `check` script, use `cmd /c` wrapper to guarantee exit.
+**Rule**: If `curl` returns `{"status":"ok"}`, the service is already running. Do NOT call start.bat — proceed directly to the user's task.
 
 ## AI Context Build Rules
 

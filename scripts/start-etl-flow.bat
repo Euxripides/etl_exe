@@ -1,2 +1,4 @@
 @echo off
-powershell -NoLogo -NonInteractive -NoProfile -ExecutionPolicy Bypass -File "E:\codex\etl_exe\scripts\start-etl-flow.ps1" %*
+taskkill /f /im etl-flow.exe >nul 2>&1
+start "" "E:\codex\etl_exe\dist\etl-flow.exe"
+echo Started etl-flow.exe

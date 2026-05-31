@@ -112,7 +112,7 @@ func (s *Store) Status(lic *LocalLicense) *LicenseStatus {
 	}
 
 	if lic.LastRunAt != "" {
-		lastRun, err := time.Parse("2006-01-02 15:04:05", lic.LastRunAt)
+		lastRun, err := time.ParseInLocation("2006-01-02 15:04:05", lic.LastRunAt, time.Local)
 		if err == nil {
 			if time.Now().Add(-5*time.Minute).Before(lastRun) && time.Now().Before(lastRun) {
 				status.OK = true
@@ -136,13 +136,27 @@ func (s *Store) Status(lic *LocalLicense) *LicenseStatus {
 		return status
 	}
 
+	// Determine effective license expiry (earliest of all expiry sources)
+	expired := false
 	if lic.LicenseExpiresAt != "" {
 		expiresAt, ok := parseLicenseTime(lic.LicenseExpiresAt)
 		if ok && time.Now().After(expiresAt) {
-			status.OK = true
-			status.Licensed = false
-			status.Reason = "LICENSE_EXPIRED"
+			expired = true
 		}
+	}
+	if lic.ActivationCodeValidHours > 0 {
+		activatedAt, ok := parseLicenseTime(lic.ActivatedAt)
+		if ok {
+			computedExpiry := activatedAt.Add(time.Duration(lic.ActivationCodeValidHours) * time.Hour)
+			if time.Now().After(computedExpiry) {
+				expired = true
+			}
+		}
+	}
+	if expired {
+		status.OK = true
+		status.Licensed = false
+		status.Reason = "LICENSE_EXPIRED"
 	}
 
 	return status
@@ -202,7 +216,10 @@ func ValidateActivationCodeForMachine(code *ActivationCode, machineID string) er
 func (s *Store) Activate(code *ActivationCode) (*LocalLicense, error) {
 	existing, _ := s.Load()
 	if existing != nil {
-		return nil, ErrAlreadyActivated
+		currentMachineID := s.cachedMachineID()
+		if existing.MachineID == "" || strings.EqualFold(existing.MachineID, currentMachineID) {
+			return nil, ErrAlreadyActivated
+		}
 	}
 
 	if err := s.ValidateActivationCode(code); err != nil {
@@ -212,6 +229,19 @@ func (s *Store) Activate(code *ActivationCode) (*LocalLicense, error) {
 	machineID := s.cachedMachineID()
 	hw := CollectHardwareInfo()
 
+	activatedAt := time.Now()
+
+	// Compute license expiry: min(LicenseExpiresAt, ActivatedAt + ValidHours)
+	licenseExpiresAt := code.Payload.LicenseExpiresAt
+	if code.Payload.ValidHours > 0 {
+		computedExpiry := activatedAt.Add(time.Duration(code.Payload.ValidHours) * time.Hour)
+		if licenseExpiresAt == "" {
+			licenseExpiresAt = computedExpiry.Format("2006-01-02 15:04:05")
+		} else if parsedLicenseExp, ok := parseLicenseTime(licenseExpiresAt); ok && computedExpiry.Before(parsedLicenseExp) {
+			licenseExpiresAt = computedExpiry.Format("2006-01-02 15:04:05")
+		}
+	}
+
 	lic := &LocalLicense{
 		Product:                  code.Payload.Product,
 		ActivationID:             code.Payload.ActivationID,
@@ -219,11 +249,11 @@ func (s *Store) Activate(code *ActivationCode) (*LocalLicense, error) {
 		MachineID:                machineID,
 		HardwareSnapshot:         hw,
 		Features:                 code.Payload.Features,
-		ActivatedAt:              time.Now().Format("2006-01-02 15:04:05"),
+		ActivatedAt:              activatedAt.Format("2006-01-02 15:04:05"),
 		ActivationCodeIssuedAt:   code.Payload.IssuedAt,
 		ActivationCodeExpiresAt:  code.Payload.ExpiresAt,
 		ActivationCodeValidHours: code.Payload.ValidHours,
-		LicenseExpiresAt:         code.Payload.LicenseExpiresAt,
+		LicenseExpiresAt:         licenseExpiresAt,
 		LastRunAt:                time.Now().Format("2006-01-02 15:04:05"),
 		LicenseVersion:           1,
 	}
@@ -255,6 +285,11 @@ func GenerateMachineID() string {
 	data := hw.MachineGUIDHash + hw.BIOSUUIDHash + hw.BoardSNHash + hw.DiskSNHash + hw.CPUIDHash
 	for _, mac := range hw.MACHashes {
 		data += mac
+	}
+	if data == "" {
+		if hostname, err := os.Hostname(); err == nil && hostname != "" {
+			data = "host:" + hostname
+		}
 	}
 	if data == "" {
 		return fmt.Sprintf("M-%d", time.Now().UnixNano())
