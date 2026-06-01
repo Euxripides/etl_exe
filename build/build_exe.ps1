@@ -147,6 +147,7 @@ Invoke-Step "Build Windows executables" {
     $env:GOARCH = "amd64"
     go build -mod=vendor -trimpath -ldflags="$LdFlags" -o (Join-Path $DistDir "etl-flow.exe") .\cmd\etl-flow
     go build -mod=vendor -trimpath -ldflags="$LdFlags" -o (Join-Path $ToolsDir "license-gen.exe") .\cmd\license-gen
+    go build -mod=vendor -trimpath -ldflags="$LdFlags" -o (Join-Path $ToolsDir "license-tool.exe") .\cmd\license-tool
     go build -mod=vendor -trimpath -ldflags="$LdFlags" -o (Join-Path $ToolsDir "machine-code.exe") .\cmd\machine-code
 }
 

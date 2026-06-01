@@ -78,6 +78,7 @@ export type LicenseStatus = {
   licensed: boolean;
   customer?: string;
   machineMatched?: boolean;
+  matchScore?: number;
   features?: string[];
   licenseExpiresAt?: string;
   machineCode?: string;

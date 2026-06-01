@@ -1,11 +1,13 @@
 package app
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"etl-flow/internal/flow"
@@ -13,6 +15,41 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 )
+
+const defaultEdgeDetailLimit = 10000
+
+type ImportProgress struct {
+	Status     string                 `json:"status"`
+	FileName   string                 `json:"file_name,omitempty"`
+	FilesTotal int                    `json:"files_total"`
+	FilesDone  int                    `json:"files_done"`
+	Percent    int                    `json:"percent"`
+	RowsParsed int                    `json:"rows_parsed"`
+	RowsTotal  int                    `json:"rows_total"`
+	ElapsedMs  int64                  `json:"elapsed_ms"`
+	EtaMs      int64                  `json:"eta_ms"`
+	Text       string                 `json:"text,omitempty"`
+	SessionID  string                 `json:"session_id,omitempty"`
+	Result     map[string]interface{} `json:"result,omitempty"`
+	Error      string                 `json:"error,omitempty"`
+	startTime  time.Time
+	mu         sync.Mutex
+}
+
+type FlowPreloadCache struct {
+	FilterKey   string
+	EdgeDetails map[string]*FlowEdgeDetailCache
+}
+
+type FlowEdgeDetailCache struct {
+	TotalRows    int
+	ReturnedRows int
+	Amount       float64
+	Columns      []string
+	Rows         []map[string]interface{}
+	Truncated    bool
+	Complete     bool
+}
 
 // ========== POST /api/flow/import ==========
 
@@ -39,93 +76,334 @@ func (h *Handler) HandleFlowImport(c *gin.Context) {
 		if err := c.SaveUploadedFile(f, path); err != nil {
 			continue
 		}
+		if abs, err := filepath.Abs(path); err == nil {
+			path = abs
+		}
 		fileNames = append(fileNames, f.Filename)
 		filePaths = append(filePaths, path)
 	}
 
+	if len(filePaths) == 0 {
+		c.JSON(400, gin.H{"detail": "文件保存失败"})
+		return
+	}
+
+	prog := &ImportProgress{
+		Status:     "parsing",
+		FilesTotal: len(filePaths),
+		startTime:  time.Now(),
+		SessionID:  sessionID,
+	}
+	h.setImportProgress(sessionID, prog)
+
+	go h.runAsyncImport(sessionID, sessionDir, fileNames, filePaths, prog)
+
+	c.JSON(200, gin.H{
+		"session_id": sessionID,
+		"status":     "parsing",
+		"files":      fileNames,
+	})
+}
+
+// ========== POST /api/flow/import-paths ==========
+
+type importPathsRequest struct {
+	FilePaths []string `json:"file_paths"`
+}
+
+func (h *Handler) HandleFlowImportPaths(c *gin.Context) {
+	var req importPathsRequest
+	if err := c.BindJSON(&req); err != nil {
+		c.JSON(400, gin.H{"detail": "请求格式错误: " + err.Error()})
+		return
+	}
+	if len(req.FilePaths) == 0 {
+		c.JSON(400, gin.H{"detail": "请提供文件路径"})
+		return
+	}
+
+	var validPaths []string
+	var fileNames []string
+	for _, p := range req.FilePaths {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			continue
+		}
+		if fi, err := os.Stat(p); err == nil && !fi.IsDir() {
+			ext := strings.ToLower(filepath.Ext(p))
+			if ext == ".csv" || ext == ".tsv" || ext == ".txt" || ext == ".xlsx" || ext == ".xlsm" || ext == ".xls" {
+				if abs, err := filepath.Abs(p); err == nil {
+					p = abs
+				}
+				validPaths = append(validPaths, p)
+				fileNames = append(fileNames, filepath.Base(p))
+			}
+		}
+	}
+	if len(validPaths) == 0 {
+		c.JSON(400, gin.H{"detail": "没有找到有效的文件路径"})
+		return
+	}
+
+	sessionID := uuid.New().String()[:12]
+	sessionDir := filepath.Join(h.cfg.DataDir, "uploads", "flow_sessions", sessionID)
+	os.MkdirAll(sessionDir, 0755)
+
+	prog := &ImportProgress{
+		Status:     "parsing",
+		FilesTotal: len(validPaths),
+		startTime:  time.Now(),
+		SessionID:  sessionID,
+	}
+	h.setImportProgress(sessionID, prog)
+
+	go h.runAsyncImport(sessionID, sessionDir, fileNames, validPaths, prog)
+
+	c.JSON(200, gin.H{
+		"session_id": sessionID,
+		"status":     "parsing",
+		"files":      fileNames,
+	})
+}
+
+func (h *Handler) runAsyncImport(sessionID, sessionDir string, fileNames, filePaths []string, prog *ImportProgress) {
+	startTime := time.Now()
 	var columns []string
 	var totalRows int
 	var sample []flow.RawRow
+	var sampleRawRows []flow.RawRow
+
+	mapping := flow.AutoMapping(columns)
+
+	const maxColumnValues = 500
+	columnValuesMap := make(map[string]map[string]bool)
+
+	estimatedTotalRows := 0
 	for _, path := range filePaths {
-		rows, _, err := flow.ReadFile(path)
-		if err != nil || len(rows) == 0 {
-			continue
-		}
-		totalRows += len(rows)
-		if len(columns) == 0 && len(rows) > 0 {
-			for col := range rows[0] {
-				columns = append(columns, col)
-			}
-			sort.Strings(columns)
-			sampleRows := rows
-			if len(sampleRows) > 20 {
-				sampleRows = sampleRows[:20]
-			}
-			sample = sampleRows
-		}
+		estimatedTotalRows += flow.EstimateFileRows(path)
 	}
 
-	if len(columns) > 0 {
-		autoMapping := flow.AutoMapping(columns)
-		if flow.MustHaveRequired(autoMapping) {
-			warnings := h.validateImportFiles(filePaths, autoMapping)
-			if warnings != nil {
-				os.RemoveAll(sessionDir)
-				parts := buildFormatErrorParts(warnings)
-				msg := "数据格式不标准，共有 " + itoa(warnings.RowsRead-warnings.RowsValid) + " / " + itoa(warnings.RowsRead) + " 条数据存在问题：" + strings.Join(parts, "；") + "。请修正数据后重新导入。"
-				if warnings.RowsValid == 0 {
-					msg = "所有 " + itoa(warnings.RowsRead) + " 条数据格式均不正确，无法导入：" + strings.Join(parts, "；") + "。请修正数据后重新导入。"
-				}
-				c.JSON(400, gin.H{
-					"detail": map[string]interface{}{
-						"code":    "format_errors",
-						"message": msg,
-						"warnings": map[string]interface{}{
-							"rows_read":   warnings.RowsRead,
-							"rows_valid":  warnings.RowsValid,
-							"invalid_dir": warnings.InvalidDir,
-							"bad_time":    warnings.InvalidTime,
-							"bad_amount":  warnings.InvalidAmt,
-							"empty_dir":   warnings.EmptyDir,
-							"empty_time":  warnings.EmptyTime,
-							"empty_amt":   warnings.EmptyAmt,
-						},
-					},
-				})
-				return
+	for idx, path := range filePaths {
+		prog.update(func(p *ImportProgress) {
+			p.FileName = filepath.Base(path)
+			p.FilesDone = idx
+			if estimatedTotalRows > 0 {
+				p.RowsTotal = estimatedTotalRows
 			}
+		})
+
+		var headers []string
+		headers, fileRows, _, err := flow.ScanFileWithProgress(path, func(parsed int) {
+			prog.update(func(p *ImportProgress) {
+				p.RowsParsed = totalRows + parsed
+				elapsed := time.Since(startTime).Milliseconds()
+				p.ElapsedMs = elapsed
+				if p.RowsTotal > 0 {
+					if p.RowsParsed > p.RowsTotal {
+						p.RowsTotal = p.RowsParsed
+					}
+					p.Percent = p.RowsParsed * 100 / p.RowsTotal
+					if p.Percent > 99 {
+						p.Percent = 99
+					}
+				} else if len(filePaths) > 0 {
+					fileProgress := idx
+					if parsed > 0 {
+						fileProgress++
+					}
+					if fileProgress > 0 {
+						p.Percent = (fileProgress * 100) / len(filePaths)
+					}
+				}
+				if p.RowsParsed > 0 && elapsed > 0 {
+					rate := float64(p.RowsParsed) / float64(elapsed)
+					if rate > 0 && p.RowsTotal > p.RowsParsed {
+						p.EtaMs = int64(float64(p.RowsTotal-p.RowsParsed) / rate)
+					} else {
+						p.EtaMs = 0
+					}
+				}
+			})
+		}, func(row flow.RawRow) error {
+			if len(columns) == 0 {
+				if len(headers) > 0 {
+					columns = append([]string(nil), headers...)
+				} else {
+					for col := range row {
+						columns = append(columns, col)
+					}
+				}
+				sort.Strings(columns)
+				mapping = flow.AutoMapping(columns)
+			}
+			if len(sample) < 20 {
+				sample = append(sample, cloneRawRow(row))
+				sampleRawRows = append(sampleRawRows, cloneRawRow(row))
+			}
+			for col, val := range row {
+				trimmed := strings.TrimSpace(val)
+				if trimmed == "" {
+					continue
+				}
+				set, ok := columnValuesMap[col]
+				if !ok {
+					set = make(map[string]bool)
+					columnValuesMap[col] = set
+				}
+				set[trimmed] = true
+				if len(set) > maxColumnValues*2 {
+					delete(set, trimmed)
+				}
+			}
+			return nil
+		})
+		if err != nil || fileRows == 0 {
+			continue
 		}
+		if len(columns) == 0 && len(headers) > 0 {
+			columns = append([]string(nil), headers...)
+			sort.Strings(columns)
+			mapping = flow.AutoMapping(columns)
+		}
+
+		totalRows += fileRows
+
+		prog.update(func(p *ImportProgress) {
+			p.FilesDone = idx + 1
+			p.RowsParsed = totalRows
+			if estimatedTotalRows > totalRows && idx < len(filePaths)-1 {
+				p.RowsTotal = estimatedTotalRows
+			} else {
+				p.RowsTotal = totalRows
+			}
+		})
+	}
+
+	if len(columns) == 0 {
+		prog.update(func(p *ImportProgress) {
+			p.Status = "error"
+			p.Error = "未能读取到有效数据行"
+		})
+		os.RemoveAll(sessionDir)
+		return
+	}
+
+	prog.update(func(p *ImportProgress) {
+		p.Status = "standardizing"
+		p.Percent = 99
+		p.RowsParsed = totalRows
+		p.RowsTotal = totalRows
+	})
+
+	columnValues := make(map[string][]string, len(columnValuesMap))
+	for col, set := range columnValuesMap {
+		values := make([]string, 0, len(set))
+		for v := range set {
+			values = append(values, v)
+		}
+		sort.Strings(values)
+		if len(values) > maxColumnValues {
+			values = values[:maxColumnValues]
+		}
+		columnValues[col] = values
 	}
 
 	h.store.Set(sessionID, &FlowSession{
-		ID:        sessionID,
-		Files:     fileNames,
-		FilePaths: filePaths,
-		Columns:   columns,
-		TotalRows: totalRows,
-		CreatedAt: time.Now(),
+		ID:           sessionID,
+		Files:        fileNames,
+		FilePaths:    filePaths,
+		Columns:      columns,
+		TotalRows:    totalRows,
+		RawRows:      sampleRawRows,
+		ColumnValues: columnValues,
+		CreatedAt:    time.Now(),
+		Mapping:      mapping,
 	})
 
 	var mappingRule interface{}
-	if len(columns) > 0 {
-		sig := flow.ColumnSignature(columns)
-		savedMapping := h.mapping.FindBySignature(sig)
-		if savedMapping != nil {
-			mappingRule = map[string]interface{}{
-				"signature": sig,
-				"mapping":   savedMapping,
-			}
+	sig := flow.ColumnSignature(columns)
+	savedMapping := h.mapping.FindBySignature(sig)
+	if savedMapping != nil {
+		mappingRule = map[string]interface{}{
+			"signature": sig,
+			"mapping":   savedMapping,
 		}
 	}
 
-	c.JSON(200, gin.H{
-		"session_id":   sessionID,
-		"rows":         totalRows,
-		"columns":      columns,
-		"files":        fileNames,
-		"sample":       sample,
-		"mapping_rule": mappingRule,
+	prog.update(func(p *ImportProgress) {
+		p.Status = "done"
+		p.Percent = 100
+		p.RowsParsed = totalRows
+		p.RowsTotal = totalRows
+		p.Result = map[string]interface{}{
+			"session_id":   sessionID,
+			"rows":         totalRows,
+			"columns":      columns,
+			"files":        fileNames,
+			"sample":       sample,
+			"mapping_rule": mappingRule,
+		}
 	})
+}
+
+func (p *ImportProgress) update(fn func(p *ImportProgress)) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	fn(p)
+}
+
+func cloneRawRow(row flow.RawRow) flow.RawRow {
+	cloned := make(flow.RawRow, len(row))
+	for k, v := range row {
+		cloned[k] = v
+	}
+	return cloned
+}
+
+func (h *Handler) setImportProgress(id string, p *ImportProgress) {
+	h.importProgMu.Lock()
+	h.importProgress[id] = p
+	h.importProgMu.Unlock()
+}
+
+func (h *Handler) getImportProgress(id string) *ImportProgress {
+	h.importProgMu.Lock()
+	p := h.importProgress[id]
+	h.importProgMu.Unlock()
+	return p
+}
+
+// ========== GET /api/flow/import-progress/:sessionId ==========
+
+func (h *Handler) HandleFlowImportProgress(c *gin.Context) {
+	sessionID := c.Param("sessionId")
+	if sessionID == "" {
+		c.JSON(400, gin.H{"status": "error", "error": "缺少sessionId"})
+		return
+	}
+	prog := h.getImportProgress(sessionID)
+	if prog == nil {
+		c.JSON(200, gin.H{"status": "not_found"})
+		return
+	}
+	prog.mu.Lock()
+	resp := gin.H{
+		"status":      prog.Status,
+		"file_name":   prog.FileName,
+		"files_total": prog.FilesTotal,
+		"files_done":  prog.FilesDone,
+		"percent":     prog.Percent,
+		"rows_parsed": prog.RowsParsed,
+		"rows_total":  prog.RowsTotal,
+		"elapsed_ms":  prog.ElapsedMs,
+		"eta_ms":      prog.EtaMs,
+		"error":       prog.Error,
+	}
+	if prog.Result != nil {
+		resp["result"] = prog.Result
+	}
+	prog.mu.Unlock()
+	c.JSON(200, resp)
 }
 
 // ========== POST /api/flow/build ==========
@@ -217,6 +495,7 @@ func (h *Handler) HandleFlowBuild(c *gin.Context) {
 	if graph.Edges != nil {
 		fs.Edges = len(graph.Edges)
 	}
+	fs.setPreload(nil)
 	h.store.Set(fs.ID, fs)
 
 	resp := gin.H{
@@ -233,6 +512,17 @@ func (h *Handler) HandleFlowBuild(c *gin.Context) {
 		resp["format_warnings"] = formatWarnings
 	}
 	c.JSON(200, resp)
+
+	go h.preloadFlowSessionDetails(sessionID, filtered, graph, map[string]interface{}{
+		"source_filters":      payload["source_filters"],
+		"target_filters":      payload["target_filters"],
+		"detail_filters":      payload["detail_filters"],
+		"source_label_values": payload["source_label_values"],
+		"target_label_values": payload["target_label_values"],
+		"directions":          payload["directions"],
+		"start_date":          payload["start_date"],
+		"end_date":            payload["end_date"],
+	})
 }
 
 // ========== POST /api/flow/edge-detail/imported ==========
@@ -302,6 +592,11 @@ func (h *Handler) HandleFlowEdgeDetail(c *gin.Context) {
 		"end_date":            payload.EndDate,
 	}
 
+	if cached, ok := fs.getPreloadedEdgeDetail(flowFilterCacheKey(filterPayload), flowEdgeKey(payload.Source, payload.Target), payload.Limit); ok {
+		c.JSON(200, cached.toResponse(payload.SessionID, payload.Source, payload.Target, payload.Limit))
+		return
+	}
+
 	var result []map[string]interface{}
 	for _, row := range allRows {
 		if !matchStandardRow(row, filterPayload) {
@@ -311,25 +606,7 @@ func (h *Handler) HandleFlowEdgeDetail(c *gin.Context) {
 		if source != payload.Source || target != payload.Target {
 			continue
 		}
-		m := make(map[string]interface{})
-		m["交易时间"] = row.TransactionTime
-		m["付款方户名"] = row.PayerName
-		m["付款方账号"] = row.PayerAccount
-		m["收款方户名"] = row.PayeeName
-		m["收款方账号"] = row.PayeeAccount
-		m["交易金额"] = flow.FormatAmount(row.Amount)
-		m["收付标志"] = row.Direction
-		m["摘要说明"] = row.Summary
-		m["备注"] = row.Remark
-		m["交易流水号"] = row.TransactionNo
-		for k, v := range row.RawData {
-			if _, ok := m[k]; !ok {
-				m[k] = v
-			}
-		}
-		m["流向源"] = source
-		m["流向目标"] = target
-		result = append(result, m)
+		result = append(result, edgeDetailRowMap(row, source, target))
 	}
 
 	columns := extractColumns(result)
@@ -368,6 +645,134 @@ func (h *Handler) HandleFlowEdgeDetail(c *gin.Context) {
 	})
 }
 
+func (h *Handler) preloadFlowSessionDetails(sessionID string, rows []flow.StandardRow, graph *flow.FlowGraph, filterPayload map[string]interface{}) {
+	if graph == nil || len(graph.Edges) == 0 || len(rows) == 0 {
+		return
+	}
+	fs, ok := h.store.Get(sessionID)
+	if !ok {
+		return
+	}
+
+	visibleEdges := make(map[string]bool, len(graph.Edges))
+	for _, edge := range graph.Edges {
+		visibleEdges[flowEdgeKey(edge.Source, edge.Target)] = true
+	}
+	if len(visibleEdges) == 0 {
+		return
+	}
+
+	entries := make(map[string]*FlowEdgeDetailCache, len(visibleEdges))
+	for _, row := range rows {
+		source, target := flowEndpoints(row)
+		key := flowEdgeKey(source, target)
+		if !visibleEdges[key] {
+			continue
+		}
+		entry := entries[key]
+		if entry == nil {
+			entry = &FlowEdgeDetailCache{}
+			entries[key] = entry
+		}
+		entry.TotalRows++
+		entry.Amount += flow.FormatAmount(row.Amount)
+		if len(entry.Rows) < defaultEdgeDetailLimit {
+			entry.Rows = append(entry.Rows, edgeDetailRowMap(row, source, target))
+		}
+	}
+
+	for _, entry := range entries {
+		entry.ReturnedRows = len(entry.Rows)
+		entry.Truncated = entry.TotalRows > entry.ReturnedRows
+		entry.Complete = entry.ReturnedRows >= entry.TotalRows
+		entry.Columns = extractColumns(entry.Rows)
+	}
+
+	fs.setPreload(&FlowPreloadCache{
+		FilterKey:   flowFilterCacheKey(filterPayload),
+		EdgeDetails: entries,
+	})
+}
+
+func (fs *FlowSession) setPreload(cache *FlowPreloadCache) {
+	fs.preloadMu.Lock()
+	defer fs.preloadMu.Unlock()
+	fs.Preload = cache
+}
+
+func (fs *FlowSession) getPreloadedEdgeDetail(filterKey, edgeKey string, limit int) (*FlowEdgeDetailCache, bool) {
+	fs.preloadMu.RLock()
+	defer fs.preloadMu.RUnlock()
+	if fs.Preload == nil || fs.Preload.FilterKey != filterKey {
+		return nil, false
+	}
+	entry := fs.Preload.EdgeDetails[edgeKey]
+	if entry == nil {
+		return nil, false
+	}
+	if entry.Complete || limit <= len(entry.Rows) {
+		return entry, true
+	}
+	return nil, false
+}
+
+func (entry *FlowEdgeDetailCache) toResponse(sessionID, source, target string, limit int) gin.H {
+	rows := entry.Rows
+	returnedRows := entry.ReturnedRows
+	truncated := entry.Truncated
+	if limit > 0 && len(rows) > limit {
+		rows = rows[:limit]
+		returnedRows = limit
+		truncated = true
+	}
+	return gin.H{
+		"job_id":        sessionID,
+		"source":        source,
+		"target":        target,
+		"total_rows":    entry.TotalRows,
+		"returned_rows": returnedRows,
+		"amount":        entry.Amount,
+		"columns":       entry.Columns,
+		"rows":          rows,
+		"truncated":     truncated,
+		"preloaded":     true,
+	}
+}
+
+func flowEdgeKey(source, target string) string {
+	return source + "\x00" + target
+}
+
+func flowFilterCacheKey(payload map[string]interface{}) string {
+	data, err := json.Marshal(payload)
+	if err != nil {
+		return ""
+	}
+	return string(data)
+}
+
+func edgeDetailRowMap(row flow.StandardRow, source, target string) map[string]interface{} {
+	m := make(map[string]interface{})
+	m["交易时间"] = row.TransactionTime
+	m["付款方户名"] = row.PayerName
+	m["付款方账号"] = row.PayerAccount
+	m["收款方户名"] = row.PayeeName
+	m["收款方账号"] = row.PayeeAccount
+	m["交易金额"] = flow.FormatAmount(row.Amount)
+	m["收付标志"] = row.Direction
+	m["摘要说明"] = row.Summary
+	m["备注"] = row.Remark
+	m["交易流水号"] = row.TransactionNo
+	for k, v := range row.RawData {
+		if _, ok := m[k]; !ok {
+			m[k] = v
+		}
+	}
+	m["流向源"] = source
+	m["流向目标"] = target
+	return m
+}
+
 // ========== POST /api/flow/values ==========
 
 func (h *Handler) HandleFlowValues(c *gin.Context) {
@@ -394,17 +799,68 @@ func (h *Handler) HandleFlowValues(c *gin.Context) {
 		payload.Limit = 300
 	}
 
-	seen := make(map[string]bool)
-	var values []string
 	searchLower := strings.ToLower(strings.TrimSpace(payload.Search))
 
-	for _, path := range fs.FilePaths {
-		rows, _, err := flow.ReadFile(path)
-		if err != nil || len(rows) == 0 {
-			continue
+	if len(fs.ColumnValues) > 0 {
+		cached, ok := fs.ColumnValues[payload.Column]
+		if ok {
+			var values []string
+			for _, val := range cached {
+				if searchLower != "" && !strings.Contains(strings.ToLower(val), searchLower) {
+					continue
+				}
+				if len(values) < payload.Limit {
+					values = append(values, val)
+				}
+			}
+			c.JSON(200, gin.H{"values": values, "session_id": payload.SessionID})
+			return
 		}
-		for _, row := range rows {
-			if val, ok := row[payload.Column]; ok {
+	}
+
+	if len(fs.RawRows) > 0 {
+		seen := make(map[string]bool)
+		var values []string
+		for _, row := range fs.RawRows {
+			val, ok := row[payload.Column]
+			if !ok {
+				continue
+			}
+			val = strings.TrimSpace(val)
+			if val == "" {
+				continue
+			}
+			if searchLower != "" && !strings.Contains(strings.ToLower(val), searchLower) {
+				continue
+			}
+			if !seen[val] && len(values) < payload.Limit {
+				seen[val] = true
+				values = append(values, val)
+			}
+		}
+		c.JSON(200, gin.H{"values": values, "session_id": payload.SessionID})
+		return
+	}
+
+	type fileResult struct {
+		values []string
+	}
+	results := make(chan fileResult, len(fs.FilePaths))
+
+	for _, path := range fs.FilePaths {
+		go func(fp string) {
+			var vals []string
+			rows, _, err := flow.ReadFile(fp)
+			if err != nil || len(rows) == 0 {
+				results <- fileResult{}
+				return
+			}
+			fileSeen := make(map[string]bool)
+			for _, row := range rows {
+				val, ok := row[payload.Column]
+				if !ok {
+					continue
+				}
 				val = strings.TrimSpace(val)
 				if val == "" {
 					continue
@@ -412,10 +868,23 @@ func (h *Handler) HandleFlowValues(c *gin.Context) {
 				if searchLower != "" && !strings.Contains(strings.ToLower(val), searchLower) {
 					continue
 				}
-				if !seen[val] && len(values) < payload.Limit {
-					seen[val] = true
-					values = append(values, val)
+				if !fileSeen[val] {
+					fileSeen[val] = true
+					vals = append(vals, val)
 				}
+			}
+			results <- fileResult{values: vals}
+		}(path)
+	}
+
+	seen := make(map[string]bool)
+	var values []string
+	for range fs.FilePaths {
+		r := <-results
+		for _, v := range r.values {
+			if !seen[v] && len(values) < payload.Limit {
+				seen[v] = true
+				values = append(values, v)
 			}
 		}
 		if len(values) >= payload.Limit {
@@ -474,23 +943,26 @@ func (h *Handler) HandleFlowDirectionCheck(c *gin.Context) {
 	seen := make(map[string]bool)
 	var unknown []string
 
+	if len(fs.ColumnValues) > 0 {
+		if cached, ok := fs.ColumnValues[payload.Column]; ok {
+			for _, val := range cached {
+				recordUnknownDirectionValue(strings.TrimSpace(val), h.directionStore, seen, &unknown)
+			}
+			c.JSON(200, gin.H{
+				"unknown_values": unknown,
+				"session_id":     payload.SessionID,
+			})
+			return
+		}
+	}
+
 	for _, path := range fs.FilePaths {
 		rows, _, err := flow.ReadFile(path)
 		if err != nil || len(rows) == 0 {
 			continue
 		}
 		for _, row := range rows {
-			val := strings.TrimSpace(row[payload.Column])
-			if val == "" {
-				continue
-			}
-			normalized := h.directionStore.Normalize(val)
-			if normalized != "进" && normalized != "出" {
-				if !seen[val] {
-					seen[val] = true
-					unknown = append(unknown, val)
-				}
-			}
+			recordUnknownDirectionValue(strings.TrimSpace(row[payload.Column]), h.directionStore, seen, &unknown)
 		}
 	}
 
@@ -498,6 +970,21 @@ func (h *Handler) HandleFlowDirectionCheck(c *gin.Context) {
 		"unknown_values": unknown,
 		"session_id":     payload.SessionID,
 	})
+}
+
+func recordUnknownDirectionValue(val string, ds *flow.DirectionStore, seen map[string]bool, unknown *[]string) {
+	if val == "" {
+		return
+	}
+	normalized := ds.Normalize(val)
+	if normalized == "进" || normalized == "出" {
+		return
+	}
+	if seen[val] {
+		return
+	}
+	seen[val] = true
+	*unknown = append(*unknown, val)
 }
 
 // ========== POST /api/flow/mapping-rules ==========
@@ -629,67 +1116,134 @@ func convertToFieldMapping(raw map[string]interface{}) []flow.FieldMapping {
 }
 
 type FormatWarnings struct {
-	RowsRead     int      `json:"rows_read"`
-	RowsValid    int      `json:"rows_valid"`
-	InvalidDir   []string `json:"invalid_direction_values,omitempty"`
-	InvalidTime  int      `json:"invalid_time_count"`
-	InvalidAmt   int      `json:"invalid_amount_count"`
-	EmptyDir     int      `json:"empty_direction_count"`
-	EmptyTime    int      `json:"empty_time_count"`
-	EmptyAmt     int      `json:"empty_amount_count"`
+	RowsRead    int      `json:"rows_read"`
+	RowsValid   int      `json:"rows_valid"`
+	InvalidDir  []string `json:"invalid_direction_values,omitempty"`
+	InvalidTime int      `json:"invalid_time_count"`
+	InvalidAmt  int      `json:"invalid_amount_count"`
+	EmptyDir    int      `json:"empty_direction_count"`
+	EmptyTime   int      `json:"empty_time_count"`
+	EmptyAmt    int      `json:"empty_amount_count"`
+}
+
+func standardizeRawRows(rawRows []flow.RawRow, mapping []flow.FieldMapping, ds *flow.DirectionStore) []flow.StandardRow {
+	return standardizeRawRowsInternal(rawRows, mapping, ds, true)
+}
+
+func standardizeRawRowsNoRawData(rawRows []flow.RawRow, mapping []flow.FieldMapping, ds *flow.DirectionStore) []flow.StandardRow {
+	return standardizeRawRowsInternal(rawRows, mapping, ds, false)
+}
+
+func standardizeRawRowsInternal(rawRows []flow.RawRow, mapping []flow.FieldMapping, ds *flow.DirectionStore, keepRawData bool) []flow.StandardRow {
+	if len(rawRows) == 0 {
+		return nil
+	}
+	numWorkers := 8
+	if len(rawRows) < 10000 {
+		numWorkers = 1
+	}
+	chunkSize := (len(rawRows) + numWorkers - 1) / numWorkers
+	type chunkResult struct {
+		rows []flow.StandardRow
+	}
+	results := make([]chunkResult, numWorkers)
+
+	var wg sync.WaitGroup
+	for w := 0; w < numWorkers; w++ {
+		start := w * chunkSize
+		end := start + chunkSize
+		if end > len(rawRows) {
+			end = len(rawRows)
+		}
+		if start >= end {
+			continue
+		}
+		wg.Add(1)
+		go func(workerIdx, start, end int) {
+			defer wg.Done()
+			r := chunkResult{rows: make([]flow.StandardRow, 0, end-start)}
+			for i := start; i < end; i++ {
+				row, err := flow.StandardizeRow(rawRows[i], mapping, "")
+				if err != nil {
+					continue
+				}
+				if !keepRawData {
+					row.RawData = nil
+				}
+				row.Direction = ds.Normalize(row.Direction)
+				r.rows = append(r.rows, row)
+			}
+			results[workerIdx] = r
+		}(w, start, end)
+	}
+	wg.Wait()
+
+	var allRows []flow.StandardRow
+	for _, r := range results {
+		allRows = append(allRows, r.rows...)
+	}
+	return allRows
 }
 
 func (h *Handler) readAndStandardize(fs *FlowSession, mapping []flow.FieldMapping) ([]flow.StandardRow, *FormatWarnings) {
+	if len(fs.Rows) > 0 {
+		return fs.Rows, nil
+	}
 	var allRows []flow.StandardRow
 	warnings := &FormatWarnings{}
 	invalidDir := make(map[string]bool)
-	sourceFile := ""
-	if len(fs.Files) > 0 {
-		sourceFile = fs.Files[0]
-	}
 	for _, path := range fs.FilePaths {
-		rawRows, _, err := flow.ReadFile(path)
-		if err != nil {
-			continue
-		}
-		warnings.RowsRead += len(rawRows)
-		for _, raw := range rawRows {
+		sourceFile := filepath.Base(path)
+		_, _, _, err := flow.ScanFileWithProgress(path, nil, func(raw flow.RawRow) error {
+			warnings.RowsRead++
 			row, err := flow.StandardizeRow(raw, mapping, sourceFile)
 			if err != nil {
-				errMsg := err.Error()
-				switch {
-				case strings.HasPrefix(errMsg, "收支方向为空"):
-					warnings.EmptyDir++
-				case strings.HasPrefix(errMsg, "未知方向"):
-					dirVal := strings.TrimPrefix(errMsg, "未知方向: ")
-					if dirVal != "" && dirVal != errMsg {
-						invalidDir[dirVal] = true
-					}
-				case strings.HasPrefix(errMsg, "交易时间为空"):
-					warnings.EmptyTime++
-				case strings.HasPrefix(errMsg, "交易时间解析失败"):
-					warnings.InvalidTime++
-				case strings.HasPrefix(errMsg, "交易金额为空"):
-					warnings.EmptyAmt++
-				case strings.HasPrefix(errMsg, "交易金额解析失败"):
-					warnings.InvalidAmt++
-				}
-				continue
+				recordFormatWarning(warnings, invalidDir, err)
+				return nil
 			}
 			row.Direction = h.directionStore.Normalize(row.Direction)
 			allRows = append(allRows, row)
+			warnings.RowsValid++
+			return nil
+		})
+		if err != nil {
+			continue
 		}
 	}
-	warnings.RowsValid = len(allRows)
+	if warnings.RowsRead == 0 {
+		return allRows, nil
+	}
 	if len(invalidDir) > 0 {
 		for v := range invalidDir {
 			warnings.InvalidDir = append(warnings.InvalidDir, v)
 		}
+		sort.Strings(warnings.InvalidDir)
 	}
 	if warnings.RowsValid == warnings.RowsRead && warnings.EmptyDir == 0 && warnings.EmptyTime == 0 && warnings.EmptyAmt == 0 && warnings.InvalidTime == 0 && warnings.InvalidAmt == 0 {
 		return allRows, nil
 	}
 	return allRows, warnings
+}
+
+func recordFormatWarning(w *FormatWarnings, invalidDir map[string]bool, err error) {
+	errMsg := err.Error()
+	switch {
+	case strings.HasPrefix(errMsg, "收支方向为空"):
+		w.EmptyDir++
+	case strings.HasPrefix(errMsg, "未知方向"):
+		dirVal := strings.TrimPrefix(errMsg, "未知方向: ")
+		if dirVal != "" && dirVal != errMsg {
+			invalidDir[dirVal] = true
+		}
+	case strings.HasPrefix(errMsg, "交易时间为空"):
+		w.EmptyTime++
+	case strings.HasPrefix(errMsg, "交易时间解析失败"):
+		w.InvalidTime++
+	case strings.HasPrefix(errMsg, "交易金额为空"):
+		w.EmptyAmt++
+	case strings.HasPrefix(errMsg, "交易金额解析失败"):
+		w.InvalidAmt++
+	}
 }
 
 func checkUnknownDirections(rows []flow.StandardRow, ds *flow.DirectionStore) []string {

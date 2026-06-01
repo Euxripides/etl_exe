@@ -35,7 +35,6 @@ def main():
             stderr=subprocess.STDOUT,
             stdin=subprocess.DEVNULL,
             cwd=EXE_DIR,
-            close_fds=True,
         )
 
 

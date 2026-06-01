@@ -27,6 +27,10 @@ type HardwareSnapshot struct {
 	CPUIDHash       string   `json:"cpu_id_hash"`
 	MachineGUIDHash string   `json:"machine_guid_hash"`
 	MACHashes       []string `json:"mac_hashes"`
+	RAMHashes       []string `json:"ram_hashes"`
+	SystemModelHash string   `json:"system_model_hash"`
+	GPUHash         string   `json:"gpu_hash"`
+	TotalMemHash    string   `json:"total_mem_hash"`
 }
 
 type LocalLicense struct {
@@ -50,6 +54,8 @@ type LicenseStatus struct {
 	Licensed         bool     `json:"licensed"`
 	Customer         string   `json:"customer,omitempty"`
 	MachineMatched   bool     `json:"machineMatched,omitempty"`
+	MatchScore       int      `json:"matchScore"`
+	MaxScore         int      `json:"maxScore"`
 	Features         []string `json:"features,omitempty"`
 	LicenseExpiresAt string   `json:"licenseExpiresAt,omitempty"`
 	MachineCode      string   `json:"machineCode,omitempty"`

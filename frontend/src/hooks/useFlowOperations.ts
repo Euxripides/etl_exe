@@ -468,11 +468,7 @@ import {
 
   saveMappingRule,
 
-
-
-
-
-
+  importFlowFromPaths,
 
 } from "../features/flow/flowApi";
 
@@ -523,6 +519,7 @@ import {
 
 
   uploadFlowImport,
+  type UploadResponse,
 
 
 
@@ -1916,151 +1913,136 @@ export function useFlowOperations(options: UseFlowOperationsOptions) {
 
 
 
+  async function pollImportProgress(sessionId: string, onProgress: (p: FlowImportProgress) => void): Promise<ImportedDataset> {
+    const maxWait = 10 * 60 * 1000;
+    const started = Date.now();
+    while (Date.now() - started < maxWait) {
+      await new Promise(r => setTimeout(r, 300));
+      try {
+        const resp = await fetch(`/api/flow/import-progress/${sessionId}`, { signal: AbortSignal.timeout(5000) });
+        const data = await resp.json();
+        if (data.status === "error") {
+          throw new Error(data.error || "解析数据失败");
+        }
+        if (data.status === "done" && data.result) {
+          return data.result as ImportedDataset;
+        }
+        onProgress({
+          visible: true,
+          percent: data.percent ?? 0,
+          status: "active",
+          text: `正在解析... ${((data.rows_parsed ?? 0) / 10000).toFixed(1)}万行`,
+          phase: "parse",
+          rowsParsed: data.rows_parsed ?? 0,
+          rowsTotal: data.rows_total ?? 0,
+          etaMs: data.eta_ms,
+        });
+      } catch (err) {
+        if (err instanceof Error && err.message?.includes("解析数据失败")) throw err;
+      }
+    }
+    throw new Error("数据解析超时");
+  }
+
   async function importFlowData(files: UploadFile[]): Promise<boolean> {
-
-
-
-
-
-
 
     if (!files.length) { message.warning("请选择要导入数据的文件"); return false; }
 
-
-
-
     setFlowLoading(true);
 
-
-
-
-
-
-
-    setFlowImportProgress({ visible: true, percent: 0, status: "active", text: "准备上传数据文件..." });
-
-
-
+    setFlowImportProgress({ visible: true, percent: 0, status: "active", text: "准备上传数据文件...", phase: "upload" });
 
     try {
 
-
-
-
-
-
-
       const data = await buildUploadForm([{ field: "files", files, archiveName: "flow_import_files.zip" }], networkMode, updateTransferStatus);
 
+      const uploadResp = await uploadFlowImport(data, setFlowImportProgress, networkMode, updateTransferStatus);
 
+      setFlowImportProgress({ visible: true, percent: 100, status: "success", text: "上传完成", phase: "upload" });
+      await new Promise(r => setTimeout(r, 800));
+      setFlowImportProgress((prev) => ({ ...prev, visible: false }));
 
+      const sessionId = uploadResp.session_id;
+      setFlowImportProgress({ visible: true, percent: 0, status: "active", text: "正在解析数据...", phase: "parse", rowsParsed: 0, rowsTotal: 0 });
 
+      const result = await pollImportProgress(sessionId, setFlowImportProgress);
 
+      setImportedDataset(result as ImportedDataset);
 
-
-      const payload = await uploadFlowImport(data, setFlowImportProgress, networkMode, updateTransferStatus);
-
-
-
-
-
-
-
-      setImportedDataset(payload as ImportedDataset);
-
-
-
-
-
-
-
-      const savedMapping = payload.mapping_rule?.mapping;
-
-
-
-
-
-
-
-      const nextMapping = savedMapping ? sanitizeFlowMapping(savedMapping, payload.columns ?? []) : autoFlowMapping(payload.columns ?? []);
-
-
-
-
-
-
+      const savedMapping = (result as any).mapping_rule?.mapping;
+      const nextMapping = savedMapping ? sanitizeFlowMapping(savedMapping, result.columns ?? []) : autoFlowMapping(result.columns ?? []);
 
       setFieldMapping(nextMapping);
 
-
-
-
-
-
-
       setFlowBuildStatus({ visible: false, status: "normal", text: "" });
 
-
-
-
-
-
-
-      setFlowImportProgress({ visible: true, percent: 100, status: "success", text: "已导入" + (payload.rows ?? 0) + " 条数据" });
+      setFlowImportProgress({ visible: true, percent: 100, status: "success", text: "已导入" + (result.rows ?? 0) + " 条数据", phase: "parse", rowsParsed: result.rows, rowsTotal: result.rows });
       setTimeout(() => setFlowImportProgress((prev) => ({ ...prev, visible: false })), 3000);
 
-      message.success("已导入" + (payload.rows ?? 0) + " 条数据，请在左侧\"字段筛选\"选择字段后生成图");
+      message.success("已导入" + (result.rows ?? 0) + " 条数据，请在左侧\"字段筛选\"选择字段后生成图");
 
-
-
-
-      return !savedMapping && !flowTemplateMatches(payload.columns ?? []);
-
-
-
-
-
-
+      return !savedMapping && !flowTemplateMatches(result.columns ?? []);
 
     } catch (error) {
 
-
-
-
-
-
-
       const errText = error instanceof Error ? error.message : "数据导入失败";
       failTransfer(networkMode, errText, updateTransferStatus);
-
-
-
-
 
       setFlowImportProgress({ visible: true, percent: 100, status: "exception", text: errText });
       setTimeout(() => setFlowImportProgress((prev) => ({ ...prev, visible: false })), 6000);
 
       message.error({ content: errText, duration: 10 });
 
-
-
-
       return false;
-
-
-
-
-
-
 
     } finally { setFlowLoading(false); }
 
+  }
 
+  async function importFlowDataFromPaths(filePaths: string[]): Promise<boolean> {
+    if (!filePaths.length) { message.warning("请提供文件路径"); return false; }
 
+    setFlowLoading(true);
 
+    setFlowImportProgress({ visible: true, percent: 0, status: "active", text: "正在连接后端...", phase: "parse", rowsParsed: 0, rowsTotal: 0 });
 
+    try {
+      const { response, payload } = await importFlowFromPaths(filePaths);
 
+      if (!response.ok || !payload.session_id) {
+        const errMsg = typeof (payload as any).detail === 'object' && (payload as any).detail?.message
+          ? (payload as any).detail.message
+          : ((payload as any).detail || "路径导入失败");
+        throw new Error(errMsg);
+      }
 
+      const sessionId = payload.session_id;
+
+      const result = await pollImportProgress(sessionId, setFlowImportProgress);
+
+      setImportedDataset(result as ImportedDataset);
+
+      const savedMapping = (result as any).mapping_rule?.mapping;
+      const nextMapping = savedMapping ? sanitizeFlowMapping(savedMapping, result.columns ?? []) : autoFlowMapping(result.columns ?? []);
+
+      setFieldMapping(nextMapping);
+
+      setFlowBuildStatus({ visible: false, status: "normal", text: "" });
+
+      setFlowImportProgress({ visible: true, percent: 100, status: "success", text: "已导入" + (result.rows ?? 0) + " 条数据", phase: "parse", rowsParsed: result.rows, rowsTotal: result.rows });
+      setTimeout(() => setFlowImportProgress((prev) => ({ ...prev, visible: false })), 3000);
+
+      message.success("已导入" + (result.rows ?? 0) + " 条数据，请在左侧\"字段筛选\"选择字段后生成图");
+
+      return !savedMapping && !flowTemplateMatches(result.columns ?? []);
+
+    } catch (error) {
+      const errText = error instanceof Error ? error.message : "路径导入失败";
+      setFlowImportProgress({ visible: true, percent: 100, status: "exception", text: errText });
+      setTimeout(() => setFlowImportProgress((prev) => ({ ...prev, visible: false })), 6000);
+      message.error({ content: errText, duration: 10 });
+      return false;
+    } finally { setFlowLoading(false); }
   }
 
 
@@ -3008,6 +2990,12 @@ export function useFlowOperations(options: UseFlowOperationsOptions) {
 
 
       if (!response.ok) throw new Error(payload.detail || "历史图谱加载失败");
+
+      if (Array.isArray((payload as any).file_paths) && (payload as any).file_paths.length > 0) {
+        const needsMapping = await importFlowDataFromPaths((payload as any).file_paths);
+        if (needsMapping) setMappingModalOpen(true);
+        return;
+      }
 
 
 
@@ -4072,7 +4060,7 @@ export function useFlowOperations(options: UseFlowOperationsOptions) {
 
 
 
-    useCurrentCleanedGraph, uploadFlowGraph, importFlowData,
+    useCurrentCleanedGraph, uploadFlowGraph, importFlowData, importFlowDataFromPaths,
 
 
 

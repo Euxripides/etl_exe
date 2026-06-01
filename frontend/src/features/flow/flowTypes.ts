@@ -199,6 +199,7 @@ export type HistoryItem = {
   name: string;
   size: number;
   updated_at: number;
+  file_paths?: string[];
 };
 
 export type ImportedDataset = {
@@ -206,6 +207,7 @@ export type ImportedDataset = {
   rows: number;
   columns: string[];
   files: string[];
+  file_paths?: string[];
   sample: Record<string, unknown>[];
   signature?: string;
   mapping_rule?: {
@@ -219,6 +221,10 @@ export type FlowImportProgress = {
   percent: number;
   status: 'normal' | 'active' | 'success' | 'exception';
   text: string;
+  phase?: 'upload' | 'parse';
+  rowsParsed?: number;
+  rowsTotal?: number;
+  etaMs?: number;
 };
 
 export type FlowBuildStatus = {

@@ -38,6 +38,16 @@ export function isFormatErrorPayload(payload: any): payload is FormatErrorPayloa
   return payload?.detail?.code === 'format_errors';
 }
 
+export type ImportPathsResponse = {
+  session_id: string;
+  status: string;
+  files: string[];
+};
+
+export function importFlowFromPaths(filePaths: string[]) {
+  return postJson<ErrorDetail & ImportPathsResponse>('/api/flow/import-paths', { file_paths: filePaths }, '路径导入失败');
+}
+
 export function saveDirectionRules(aliases: Record<string, '进' | '出'>) {
   return postJson('/api/flow/direction-rules', { aliases }, '保存方向规则失败');
 }

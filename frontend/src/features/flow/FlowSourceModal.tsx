@@ -1,6 +1,7 @@
 import { UploadOutlined } from '@ant-design/icons';
-import { Button, Modal, Select, Upload } from 'antd';
+import { Button, Input, Modal, Select, Upload } from 'antd';
 import type { UploadFile } from 'antd';
+import { useRef, useState } from 'react';
 import type { HistoryItem } from './flowTypes';
 import { filterImportFiles } from './flowImportFiles';
 
@@ -10,6 +11,7 @@ export function FlowSourceModal(props: {
   uploadFiles: UploadFile[];
   onUploadFilesChange: (files: UploadFile[]) => void;
   onImportData: (files: UploadFile[]) => Promise<boolean>;
+  onImportPaths: (filePaths: string[]) => Promise<boolean>;
   historyItems: HistoryItem[];
   selectedHistory?: string;
   onSelectedHistoryChange: (jobId?: string) => void;
@@ -17,6 +19,30 @@ export function FlowSourceModal(props: {
   onLoadHistory: (jobId: string) => Promise<void>;
   onClose: () => void;
 }) {
+  const [pathText, setPathText] = useState('');
+  const [pathNames, setPathNames] = useState<string[]>([]);
+  const hiddenInputRef = useRef<HTMLInputElement>(null);
+
+  const parsePaths = () => {
+    return pathText
+      .split('\n')
+      .map((s) => s.trim())
+      .filter((s) => s.length > 0);
+  };
+
+  const handleBrowsePaths = () => {
+    hiddenInputRef.current?.click();
+  };
+
+  const handleFileInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = e.target.files;
+    if (!files || files.length === 0) return;
+    const paths = Array.from(files).map((f) => (f as File & { path?: string }).path || f.name);
+    setPathNames(paths);
+    setPathText(paths.join('\n'));
+    e.target.value = '';
+  };
+
   return (
     <Modal
       title="选择来源数据"
@@ -61,6 +87,49 @@ export function FlowSourceModal(props: {
             <div className="selected-files">
               {props.uploadFiles.length ? props.uploadFiles.map((file) => <span key={file.uid}>{file.name}</span>) : <span>尚未选择文件</span>}
             </div>
+          </div>
+        </div>
+        <div className="source-card">
+          <strong>本地路径</strong>
+          <span>输入或粘贴文件绝对路径（每行一个），适合大文件本地导入，跳过上传环节。</span>
+          <div className="source-actions">
+            <div className="stacked-actions">
+              <input
+                ref={hiddenInputRef}
+                type="file"
+                multiple
+                accept=".xlsx,.csv,.xls"
+                style={{ display: 'none' }}
+                onChange={handleFileInputChange}
+              />
+              <Button icon={<UploadOutlined />} onClick={handleBrowsePaths}>浏览文件</Button>
+              <Button
+                type="primary"
+                loading={props.loading}
+                disabled={!pathText.trim()}
+                onClick={async () => {
+                  const paths = parsePaths();
+                  setPathText('');
+                  setPathNames([]);
+                  props.onClose();
+                  await props.onImportPaths(paths);
+                }}
+              >
+                导入数据
+              </Button>
+            </div>
+            <Input.TextArea
+              rows={10}
+              placeholder={'C:\\data\\交易流水.xlsx\nC:\\data\\账户清单.csv'}
+              value={pathText}
+              onChange={(e) => setPathText(e.target.value)}
+              style={{ fontFamily: 'Consolas, monospace', fontSize: 12 }}
+            />
+            {pathNames.length > 0 && (
+              <div className="selected-files">
+                {pathNames.map((name, i) => <span key={i}>{name}</span>)}
+              </div>
+            )}
           </div>
         </div>
         <div className="source-card">

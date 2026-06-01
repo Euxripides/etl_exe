@@ -16,10 +16,11 @@ const LicenseFileName = "license.dat"
 const machineIDCacheDuration = 10 * time.Minute
 
 type Store struct {
-	Dir            string
-	mu             sync.RWMutex
-	machineIDCache string
-	machineIDTime  time.Time
+	Dir              string
+	mu               sync.RWMutex
+	machineIDCache   string
+	machineIDTime    time.Time
+	hardwareCache    *HardwareSnapshot
 }
 
 func NewStore(dir string) *Store {
@@ -88,14 +89,27 @@ func (s *Store) cachedMachineID() string {
 		return cached
 	}
 
-	id := GenerateMachineID()
+	hw := CollectHardwareInfo()
+	id := generateMachineIDFromHW(hw)
 
 	s.mu.Lock()
 	s.machineIDCache = id
 	s.machineIDTime = time.Now()
+	s.hardwareCache = &hw
 	s.mu.Unlock()
 
 	return id
+}
+
+func (s *Store) cachedHardware() HardwareSnapshot {
+	s.cachedMachineID()
+	s.mu.RLock()
+	hw := s.hardwareCache
+	s.mu.RUnlock()
+	if hw == nil {
+		return HardwareSnapshot{}
+	}
+	return *hw
 }
 
 func (s *Store) Status(lic *LocalLicense) *LicenseStatus {
@@ -130,11 +144,20 @@ func (s *Store) Status(lic *LocalLicense) *LicenseStatus {
 	status.OK = true
 
 	status.MachineMatched = lic.MachineID == "" || strings.EqualFold(lic.MachineID, currentMachineID)
+
 	if !status.MachineMatched {
+		currentHW := s.cachedHardware()
+		status.MatchScore = ScoreMachineMatch(currentHW, lic.HardwareSnapshot)
+		if status.MatchScore == 0 && lic.MachineID != "" {
+			status.MatchScore = 7
+		}
+		status.MaxScore = MaxMatchScore(s.cachedHardware(), lic.HardwareSnapshot)
 		status.Licensed = false
 		status.Reason = ErrMachineMismatch.Code
 		return status
 	}
+
+	status.MatchScore = ScoreMachineMatch(s.cachedHardware(), lic.HardwareSnapshot)
 
 	// Determine effective license expiry (earliest of all expiry sources)
 	expired := false
@@ -281,10 +304,16 @@ func parseLicenseTime(value string) (time.Time, bool) {
 }
 
 func GenerateMachineID() string {
-	hw := CollectHardwareInfo()
-	data := hw.MachineGUIDHash + hw.BIOSUUIDHash + hw.BoardSNHash + hw.DiskSNHash + hw.CPUIDHash
+	return generateMachineIDFromHW(CollectHardwareInfo())
+}
+
+func generateMachineIDFromHW(hw HardwareSnapshot) string {
+	data := hw.MachineGUIDHash + hw.BIOSUUIDHash + hw.BoardSNHash + hw.DiskSNHash + hw.CPUIDHash + hw.SystemModelHash + hw.GPUHash + hw.TotalMemHash
 	for _, mac := range hw.MACHashes {
 		data += mac
+	}
+	for _, ram := range hw.RAMHashes {
+		data += ram
 	}
 	if data == "" {
 		if hostname, err := os.Hostname(); err == nil && hostname != "" {

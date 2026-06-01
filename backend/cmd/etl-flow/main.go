@@ -2,12 +2,14 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"syscall"
@@ -83,6 +85,8 @@ func main() {
 
 	web.ServeFrontend(r, rootDir)
 
+	go startSidecar(log, rootDir)
+
 	log.Info().Str("addr", addr).Msg("ETL Flow 服务启动")
 
 	srv := &http.Server{
@@ -109,4 +113,46 @@ func main() {
 	}
 
 	log.Info().Msg("服务已关闭")
+}
+
+func startSidecar(log zerolog.Logger, rootDir string) {
+	mux := http.NewServeMux()
+
+	mux.HandleFunc("/api/sidecar/health", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Access-Control-Allow-Origin", "*")
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
+	})
+
+	mux.HandleFunc("/api/sidecar/restart", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Access-Control-Allow-Origin", "*")
+		w.Header().Set("Content-Type", "application/json")
+		startBat := filepath.Join(rootDir, "..", "start.bat")
+		cmd := exec.Command("cmd", "/c", startBat)
+		cmd.Start()
+		json.NewEncoder(w).Encode(map[string]string{"status": "restarting"})
+		go func() {
+			time.Sleep(2 * time.Second)
+			os.Exit(0)
+		}()
+	})
+
+	mux.HandleFunc("/api/sidecar/", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == "OPTIONS" {
+			w.Header().Set("Access-Control-Allow-Origin", "*")
+			w.Header().Set("Access-Control-Allow-Methods", "GET,POST")
+			w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
+			w.WriteHeader(204)
+			return
+		}
+	})
+
+	sidecarAddr := "127.0.0.1:15979"
+	listener, err := net.Listen("tcp", sidecarAddr)
+	if err != nil {
+		log.Warn().Err(err).Str("addr", sidecarAddr).Msg("sidecar 端口被占用")
+		return
+	}
+	log.Info().Str("addr", sidecarAddr).Msg("sidecar 已启动")
+	http.Serve(listener, mux)
 }

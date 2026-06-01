@@ -1,4 +1,8 @@
-# Start:  cmd /c E:\codex\etl_exe\start.bat
+# Start:  cmd /c E:\codex\etl_exe\start.bat   (pythonw launcher, <0.1s, never hangs)
 # Stop:   cmd /c E:\codex\etl_exe\stop.bat
 # Check:  curl -s --max-time 5 http://127.0.0.1:15978/api/health
 # Build:  cd E:/codex/etl_exe/backend && go build -o ../dist/etl-flow.exe -ldflags="-s -w" ./cmd/etl-flow
+#
+# RULE: Check health FIRST. If ok → skip start.bat.
+# start.bat uses pythonw + DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP.
+# Do NOT modify start.bat or launch_etl.pyw.

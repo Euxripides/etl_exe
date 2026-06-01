@@ -16,13 +16,18 @@ import (
 	"golang.org/x/text/transform"
 )
 
+type ProgressFn func(rowsParsed int)
+
 type FileReader interface {
 	ReadAll() ([]RawRow, []error)
 }
 
+type RowHandler func(RawRow) error
+
 type CSVFileReader struct {
 	Path     string
 	Encoding string
+	Progress ProgressFn
 }
 
 func detectEncoding(data []byte) string {
@@ -73,29 +78,47 @@ func decodeReader(r io.Reader, enc string) (io.Reader, error) {
 }
 
 func (r *CSVFileReader) ReadAll() ([]RawRow, []error) {
-	f, err := os.Open(r.Path)
+	var rows []RawRow
+	if fi, err := os.Stat(r.Path); err == nil {
+		est := int(fi.Size() / 200)
+		if est > 100 {
+			rows = make([]RawRow, 0, est)
+		}
+	}
+	_, _, errs, err := scanCSVFile(r.Path, r.Encoding, r.Progress, func(row RawRow) error {
+		rows = append(rows, row)
+		return nil
+	})
 	if err != nil {
-		return nil, []error{fmt.Errorf("打开文件失败: %w", err)}
+		errs = append(errs, err)
+	}
+	return rows, errs
+}
+
+func scanCSVFile(path, encoding string, progress ProgressFn, rowFn RowHandler) ([]string, int, []error, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, 0, nil, fmt.Errorf("打开文件失败: %w", err)
 	}
 	defer f.Close()
 
-	enc := r.Encoding
+	enc := encoding
 	if enc == "" {
 		const peekSize = 4096
 		peek := make([]byte, peekSize)
 		n, _ := io.ReadFull(f, peek)
 		if n == 0 {
-			return nil, []error{fmt.Errorf("文件为空")}
+			return nil, 0, nil, fmt.Errorf("文件为空")
 		}
 		enc = detectEncoding(peek[:n])
 		if _, err := f.Seek(0, io.SeekStart); err != nil {
-			return nil, []error{fmt.Errorf("文件定位失败: %w", err)}
+			return nil, 0, nil, fmt.Errorf("文件定位失败: %w", err)
 		}
 	}
 
 	decoded, err := decodeReader(f, enc)
 	if err != nil {
-		return nil, []error{fmt.Errorf("解码失败: %w", err)}
+		return nil, 0, nil, fmt.Errorf("解码失败: %w", err)
 	}
 
 	br := bufio.NewReaderSize(decoded, 64*1024)
@@ -103,10 +126,13 @@ func (r *CSVFileReader) ReadAll() ([]RawRow, []error) {
 	csvReader := csv.NewReader(br)
 	csvReader.LazyQuotes = true
 	csvReader.TrimLeadingSpace = true
+	if strings.EqualFold(filepath.Ext(path), ".tsv") {
+		csvReader.Comma = '\t'
+	}
 
 	headerRecord, err := csvReader.Read()
 	if err != nil {
-		return nil, []error{fmt.Errorf("读取CSV表头失败: %w", err)}
+		return nil, 0, nil, fmt.Errorf("读取CSV表头失败: %w", err)
 	}
 
 	headers := make([]string, len(headerRecord))
@@ -114,8 +140,8 @@ func (r *CSVFileReader) ReadAll() ([]RawRow, []error) {
 		headers[i] = strings.TrimSpace(h)
 	}
 
-	var rows []RawRow
 	var errs []error
+	rowCount := 0
 	for {
 		record, err := csvReader.Read()
 		if err == io.EOF {
@@ -126,31 +152,32 @@ func (r *CSVFileReader) ReadAll() ([]RawRow, []error) {
 			continue
 		}
 
-		row := make(RawRow)
-		hasData := false
-		for j, val := range record {
-			if j < len(headers) {
-				trimmed := strings.TrimSpace(val)
-				row[headers[j]] = trimmed
-				if trimmed != "" {
-					hasData = true
-				}
-			}
-		}
+		row, hasData := rawRowFromCells(record, headers)
 		if hasData {
-			rows = append(rows, row)
+			if err := rowFn(row); err != nil {
+				errs = append(errs, err)
+			}
+			rowCount++
+		}
+		if progress != nil && rowCount%5000 == 0 {
+			progress(rowCount)
 		}
 	}
 
-	if len(rows) == 0 && len(errs) == 0 {
-		return nil, []error{fmt.Errorf("文件为空或只有表头")}
+	if progress != nil {
+		progress(rowCount)
 	}
 
-	return rows, errs
+	if rowCount == 0 && len(errs) == 0 {
+		return headers, 0, nil, fmt.Errorf("文件为空或只有表头")
+	}
+
+	return headers, rowCount, errs, nil
 }
 
 type ExcelFileReader struct {
-	Path string
+	Path     string
+	Progress ProgressFn
 }
 
 func isHeaderRow(row []string, headers []string) bool {
@@ -170,76 +197,198 @@ func isHeaderRow(row []string, headers []string) bool {
 }
 
 func (r *ExcelFileReader) ReadAll() ([]RawRow, []error) {
-	f, err := excelize.OpenFile(r.Path)
+	var result []RawRow
+	if est := EstimateFileRows(r.Path); est > 100 {
+		result = make([]RawRow, 0, est)
+	}
+	_, _, errs, err := scanExcelFile(r.Path, r.Progress, func(row RawRow) error {
+		result = append(result, row)
+		return nil
+	})
 	if err != nil {
-		return nil, []error{fmt.Errorf("打开Excel失败: %w", err)}
+		errs = append(errs, err)
+	}
+	return result, errs
+}
+
+func EstimateFileRows(path string) int {
+	ext := strings.ToLower(filepath.Ext(path))
+	switch ext {
+	case ".xlsx", ".xlsm", ".xls":
+		if rows := estimateExcelDataRows(path); rows > 0 {
+			return rows
+		}
+	}
+
+	if fi, err := os.Stat(path); err == nil {
+		est := int(fi.Size() / 200)
+		if est > 100 {
+			return est
+		}
+	}
+	return 0
+}
+
+func estimateExcelDataRows(path string) int {
+	f, err := excelize.OpenFile(path)
+	if err != nil {
+		return 0
+	}
+	defer f.Close()
+
+	total := 0
+	for _, sheet := range f.GetSheetList() {
+		ref, err := f.GetSheetDimension(sheet)
+		if err != nil {
+			continue
+		}
+		total += estimateDataRowsFromDimension(ref)
+	}
+	return total
+}
+
+func estimateDataRowsFromDimension(ref string) int {
+	ref = strings.TrimSpace(ref)
+	if ref == "" {
+		return 0
+	}
+	if idx := strings.LastIndex(ref, ":"); idx >= 0 {
+		ref = ref[idx+1:]
+	}
+	_, row, err := excelize.SplitCellName(ref)
+	if err != nil || row <= 1 {
+		return 0
+	}
+	return row - 1
+}
+
+func scanExcelFile(path string, progress ProgressFn, rowFn RowHandler) ([]string, int, []error, error) {
+	if progress != nil {
+		progress(0)
+	}
+
+	f, err := excelize.OpenFile(path)
+	if err != nil {
+		return nil, 0, nil, fmt.Errorf("打开Excel失败: %w", err)
 	}
 	defer f.Close()
 
 	sheets := f.GetSheetList()
 	if len(sheets) == 0 {
-		return nil, []error{fmt.Errorf("Excel文件没有工作表")}
+		return nil, 0, nil, fmt.Errorf("Excel文件没有工作表")
 	}
 
 	var headers []string
-	var result []RawRow
+	var errs []error
+	rowCount := 0
+
+	progressInterval := 5000
+	lastReported := 0
 
 	for _, sheet := range sheets {
-		sheetRows, err := f.GetRows(sheet)
+		iter, err := f.Rows(sheet)
 		if err != nil {
 			continue
 		}
-		if len(sheetRows) < 2 || len(sheetRows[0]) == 0 {
-			continue
-		}
 
-		startIdx := 1
-		if len(headers) == 0 {
-			headers = make([]string, len(sheetRows[0]))
-			for i, h := range sheetRows[0] {
-				headers[i] = strings.TrimSpace(h)
+		rowIdx := 0
+		for iter.Next() {
+			rowData, err := iter.Columns()
+			if err != nil {
+				continue
 			}
-		} else if !isHeaderRow(sheetRows[0], headers) {
-			startIdx = 0
-		}
-
-		for i := startIdx; i < len(sheetRows); i++ {
-			row := make(RawRow)
-			hasData := false
-			for j, val := range sheetRows[i] {
-				if j < len(headers) {
-					trimmed := strings.TrimSpace(val)
-					row[headers[j]] = trimmed
-					if trimmed != "" {
-						hasData = true
+			if rowIdx == 0 {
+				if len(headers) == 0 {
+					headers = make([]string, len(rowData))
+					for i, h := range rowData {
+						headers[i] = strings.TrimSpace(h)
+					}
+				} else if !isHeaderRow(rowData, headers) {
+					if row, ok := rawRowFromCells(rowData, headers); ok {
+						if err := rowFn(row); err != nil {
+							errs = append(errs, err)
+						}
+						rowCount++
 					}
 				}
+				rowIdx++
+				continue
 			}
-			if hasData {
-				result = append(result, row)
+			if row, ok := rawRowFromCells(rowData, headers); ok {
+				if err := rowFn(row); err != nil {
+					errs = append(errs, err)
+				}
+				rowCount++
+			}
+			rowIdx++
+			if progress != nil && rowCount-lastReported >= progressInterval {
+				progress(rowCount)
+				lastReported = rowCount
+			}
+		}
+		iter.Close()
+	}
+
+	if progress != nil && rowCount > lastReported {
+		progress(rowCount)
+	}
+
+	if rowCount == 0 {
+		return headers, 0, nil, fmt.Errorf("文件为空或只有表头")
+	}
+
+	return headers, rowCount, errs, nil
+}
+
+func processExcelRow(result *[]RawRow, cells []string, headers []string) {
+	if row, hasData := rawRowFromCells(cells, headers); hasData {
+		*result = append(*result, row)
+	}
+}
+
+func rawRowFromCells(cells []string, headers []string) (RawRow, bool) {
+	row := make(RawRow)
+	hasData := false
+	for j, val := range cells {
+		if j < len(headers) {
+			trimmed := strings.TrimSpace(val)
+			row[headers[j]] = trimmed
+			if trimmed != "" {
+				hasData = true
 			}
 		}
 	}
-
-	if len(result) == 0 {
-		return nil, []error{fmt.Errorf("文件为空或只有表头")}
-	}
-
-	return result, nil
+	return row, hasData
 }
 
 func ReadFile(path string) ([]RawRow, []error, error) {
+	return ReadFileWithProgress(path, nil)
+}
+
+func ReadFileWithProgress(path string, progress ProgressFn) ([]RawRow, []error, error) {
 	ext := strings.ToLower(filepath.Ext(path))
 	switch ext {
 	case ".csv", ".tsv", ".txt":
-		reader := &CSVFileReader{Path: path}
+		reader := &CSVFileReader{Path: path, Progress: progress}
 		rows, errs := reader.ReadAll()
 		return rows, errs, nil
 	case ".xlsx", ".xlsm", ".xls":
-		reader := &ExcelFileReader{Path: path}
+		reader := &ExcelFileReader{Path: path, Progress: progress}
 		rows, errs := reader.ReadAll()
 		return rows, errs, nil
 	default:
 		return nil, nil, fmt.Errorf("不支持的文件格式: %s", ext)
+	}
+}
+
+func ScanFileWithProgress(path string, progress ProgressFn, rowFn RowHandler) ([]string, int, []error, error) {
+	ext := strings.ToLower(filepath.Ext(path))
+	switch ext {
+	case ".csv", ".tsv", ".txt":
+		return scanCSVFile(path, "", progress, rowFn)
+	case ".xlsx", ".xlsm", ".xls":
+		return scanExcelFile(path, progress, rowFn)
+	default:
+		return nil, 0, nil, fmt.Errorf("不支持的文件格式: %s", ext)
 	}
 }

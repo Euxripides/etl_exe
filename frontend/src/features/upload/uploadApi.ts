@@ -111,12 +111,18 @@ export function downloadWithProgress(url: string, mode: NetworkMode, fallbackNam
   });
 }
 
+export type UploadResponse = {
+  session_id: string;
+  status: string;
+  files: string[];
+};
+
 export function uploadFlowImport(
   data: FormData,
   onProgress: (progress: FlowImportProgress) => void,
   mode: NetworkMode,
   onTransfer: (status: TransferStatus) => void,
-): Promise<ImportedDataset> {
+): Promise<UploadResponse> {
   return new Promise((resolve, reject) => {
     const request = new XMLHttpRequest();
     request.open('POST', '/api/flow/import');
@@ -127,25 +133,24 @@ export function uploadFlowImport(
       const speed = calculateSpeed(event.loaded, started);
       updateTransfer(onTransfer, mode, 'uploading', '上传导入数据', event.loaded, event.lengthComputable ? event.total : 0, speed);
       if (!event.lengthComputable) {
-        onProgress({ visible: true, percent: 8, status: 'active', text: '正在上传数据文件...' });
+        onProgress({ visible: true, percent: 8, status: 'active', text: '正在上传数据文件...', phase: 'upload' });
         return;
       }
-      const uploadPercent = Math.round((event.loaded / event.total) * 85);
+      const uploadPercent = Math.round((event.loaded / event.total) * 100);
       onProgress({
         visible: true,
-        percent: Math.max(1, Math.min(85, uploadPercent)),
+        percent: uploadPercent,
         status: 'active',
-        text: `正在上传数据文件 ${Math.min(100, Math.round((event.loaded / event.total) * 100))}%`,
+        text: `正在上传 ${Math.round(event.loaded / 1024 / 1024)}MB / ${Math.round(event.total / 1024 / 1024)}MB`,
+        phase: 'upload',
       });
     };
 
     request.upload.onload = () => {
       updateTransfer(onTransfer, mode, 'processing', '后端解析导入数据', 1, 1, 0);
-      onProgress({ visible: true, percent: 90, status: 'active', text: '上传完成，正在解析数据...' });
     };
 
     request.onload = () => {
-      onProgress({ visible: true, percent: 95, status: 'active', text: '上传完成，正在解析数据...' });
       let payload: any = {};
       try {
         payload = request.responseText ? JSON.parse(request.responseText) : {};
@@ -153,9 +158,9 @@ export function uploadFlowImport(
         reject(new Error('导入数据失败：后端返回内容无法解析'));
         return;
       }
-      if (request.status >= 200 && request.status < 300) {
+      if (request.status >= 200 && request.status < 300 && payload.session_id) {
         doneTransfer(onTransfer, mode, '导入完成');
-        resolve(payload as ImportedDataset);
+        resolve(payload as UploadResponse);
         return;
       }
       const errMsg = typeof payload.detail === 'object' && payload.detail?.message
@@ -167,7 +172,7 @@ export function uploadFlowImport(
     request.onerror = () => reject(new Error('导入数据失败：无法连接后端服务'));
     request.ontimeout = () => reject(new Error('导入数据超时，请检查文件大小或后端服务状态'));
 
-    onProgress({ visible: true, percent: 1, status: 'active', text: '正在连接后端服务...' });
+    onProgress({ visible: true, percent: 0, status: 'active', text: '正在连接后端服务...', phase: 'upload' });
     request.send(data);
   });
 }

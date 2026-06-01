@@ -97,23 +97,24 @@ func main() {
 			return
 		}
 
-		outFile := filepath.Join("output", activationID+".act")
-		os.MkdirAll("output", 0755)
+		outDir := filepath.Join(exeDir(), "output")
+		outFile := filepath.Join(outDir, activationID+".act")
+		os.MkdirAll(outDir, 0755)
 		codeBytes, _ := json.MarshalIndent(code, "", "  ")
 		os.WriteFile(outFile, codeBytes, 0644)
 
 		formatted, _ := license.EncodeActivationCode(code)
 
 		json.NewEncoder(w).Encode(map[string]interface{}{
-			"ok":                true,
-			"activation_code":   formatted,
-			"activation_id":     activationID,
-			"customer":          req.Customer,
-			"machine_id":        req.MachineID,
-			"issued_at":         payload.IssuedAt,
-			"expires_at":        payload.ExpiresAt,
+			"ok":                 true,
+			"activation_code":    formatted,
+			"activation_id":      activationID,
+			"customer":           req.Customer,
+			"machine_id":         req.MachineID,
+			"issued_at":          payload.IssuedAt,
+			"expires_at":         payload.ExpiresAt,
 			"license_expires_at": payload.LicenseExpiresAt,
-			"file":              outFile,
+			"file":               outFile,
 		})
 	})
 

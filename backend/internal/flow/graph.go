@@ -141,17 +141,29 @@ func BuildFlowGraph(rows []StandardRow, maxEdges int) *FlowGraph {
 		truncated = true
 	}
 
+	connectedNodes := make(map[string]bool, len(edgeList)*2)
+	for _, edge := range edgeList {
+		connectedNodes[edge.Source] = true
+		connectedNodes[edge.Target] = true
+	}
+	filteredNodes := make([]FlowNode, 0, len(connectedNodes))
+	for _, node := range nodeList {
+		if connectedNodes[node.ID] {
+			filteredNodes = append(filteredNodes, node)
+		}
+	}
+
 	meta := map[string]interface{}{
 		"total_nodes":    len(nodesMap),
 		"total_edges":    len(edgeKeyMap),
-		"rendered_nodes": len(nodeList),
+		"rendered_nodes": len(filteredNodes),
 		"rendered_edges": len(edgeList),
 		"truncated":      truncated,
 		"edge_limit":     maxEdges,
 	}
 
 	return &FlowGraph{
-		Nodes: nodeList,
+		Nodes: filteredNodes,
 		Edges: edgeList,
 		Meta:  meta,
 	}

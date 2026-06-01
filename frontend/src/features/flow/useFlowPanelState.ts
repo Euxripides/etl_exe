@@ -87,6 +87,8 @@ export function useFlowPanelState(props: UseFlowPanelStateProps) {
     x: number;
     y: number;
   } | null>(null);
+  const edgeDetailCacheRef = useRef<Map<string, EdgeDetailPayload>>(new Map());
+  const edgeDetailRequestsRef = useRef<Map<string, Promise<EdgeDetailPayload>>>(new Map());
 
   const expandDataPenetrationNode = useCallback((nodeId: string) => {
     setExpandedPenetrationNodeIds((items) => (items.includes(nodeId) ? items : [...items, nodeId]));
@@ -133,6 +135,61 @@ export function useFlowPanelState(props: UseFlowPanelStateProps) {
     onExpandDataPenetrationNode: expandDataPenetrationNode,
     onCollapseDataPenetrationNode: collapseDataPenetrationNode,
   });
+
+  function edgeDetailRequest(edge: Edge) {
+    const context = edge.data?.detailContext as GraphDetailContext | undefined;
+    if (!context || context.kind === "none") return null;
+    const source = String(edge.data?.rawSource ?? edge.source);
+    const target = String(edge.data?.rawTarget ?? edge.target);
+    const key = JSON.stringify({ context, source, target });
+    return { context, source, target, key };
+  }
+
+  async function loadEdgeDetailForEdge(edge: Edge): Promise<EdgeDetailPayload> {
+    const request = edgeDetailRequest(edge);
+    if (!request) throw new Error("请使用上传/导入功能加载数据流图，再查看节点详情。");
+    const cached = edgeDetailCacheRef.current.get(request.key);
+    if (cached) return cached;
+    const pending = edgeDetailRequestsRef.current.get(request.key);
+    if (pending) return pending;
+
+    const promise = requestEdgeDetail(request.context, request.source, request.target)
+      .then(({ response, payload }) => {
+        if (!response.ok) throw new Error(payload.detail || "获取节点详情失败");
+        const detail = payload as EdgeDetailPayload;
+        edgeDetailCacheRef.current.set(request.key, detail);
+        return detail;
+      })
+      .finally(() => {
+        edgeDetailRequestsRef.current.delete(request.key);
+      });
+    edgeDetailRequestsRef.current.set(request.key, promise);
+    return promise;
+  }
+
+  useEffect(() => {
+    const preloadEdges = props.edges
+      .filter((edge) => (edge.data?.detailContext as GraphDetailContext | undefined)?.kind === "imported")
+      .slice(0, 12);
+    if (!preloadEdges.length) return;
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      void (async () => {
+        for (const edge of preloadEdges) {
+          if (cancelled) return;
+          try {
+            await loadEdgeDetailForEdge(edge);
+          } catch {
+            // Background preload should never interrupt canvas interaction.
+          }
+        }
+      })();
+    }, 2500);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [props.edges]);
   const graphLayerKey = useMemo(() => props.graphLayers.map((layer) => layer.id).join("|"), [props.graphLayers]);
 
   useEffect(() => {
@@ -361,8 +418,7 @@ export function useFlowPanelState(props: UseFlowPanelStateProps) {
   }
 
   async function openEdgeDetail(edge: Edge) {
-    const context = edge.data?.detailContext as GraphDetailContext | undefined;
-    if (!context || context.kind === "none") {
+    if (!edgeDetailRequest(edge)) {
       message.warning("请使用上传/导入功能加载数据流图，再查看节点详情。");
       return;
     }
@@ -370,13 +426,7 @@ export function useFlowPanelState(props: UseFlowPanelStateProps) {
     setEdgeDetailLoading(true);
     setEdgeDetailSearch("");
     try {
-      const { response, payload } = await requestEdgeDetail(
-        context,
-        String(edge.data?.rawSource ?? edge.source),
-        String(edge.data?.rawTarget ?? edge.target),
-      );
-      if (!response.ok) throw new Error(payload.detail || "获取节点详情失败");
-      setEdgeDetail(payload as EdgeDetailPayload);
+      setEdgeDetail(await loadEdgeDetailForEdge(edge));
     } catch (error) {
       message.error(error instanceof Error ? error.message : "获取节点详情失败");
       setEdgeDetail(null);
@@ -394,12 +444,7 @@ export function useFlowPanelState(props: UseFlowPanelStateProps) {
     const start = range?.[0]?.startOf?.("day")?.valueOf?.();
     const end = range?.[1]?.endOf?.("day")?.valueOf?.();
     try {
-      const { response, payload } = await requestEdgeDetail(
-        context,
-        String(edge.data?.rawSource ?? edge.source),
-        String(edge.data?.rawTarget ?? edge.target),
-      );
-      if (!response.ok) throw new Error(payload.detail || "获取节点详情失败");
+      const payload = await loadEdgeDetailForEdge(edge);
       const stats = aggregateRowsByDate(
         (payload.rows ?? []) as Record<string, unknown>[],
         start,

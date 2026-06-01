@@ -199,6 +199,7 @@ export function useFlowFilters(importedDataset: ImportedDataset | null, fieldMap
 
 
   const datasetSessionRef = useRef<string>('');
+  const valuePreloadKeyRef = useRef<string>('');
 
 
 
@@ -263,12 +264,6 @@ export function useFlowFilters(importedDataset: ImportedDataset | null, fieldMap
 
 
   }
-
-
-
-
-
-
 
   useEffect(() => {
 
@@ -412,6 +407,39 @@ export function useFlowFilters(importedDataset: ImportedDataset | null, fieldMap
 
 
   const targetLabelColumn = effectiveMapping.target_label_column;
+
+  useEffect(() => {
+    if (!importedDataset || !datasetSessionId) return;
+    const preloadKey = datasetSessionId + '|' + JSON.stringify(effectiveMapping);
+    if (valuePreloadKeyRef.current === preloadKey) return;
+    valuePreloadKeyRef.current = preloadKey;
+
+    const timer = window.setTimeout(() => {
+      for (const field of SOURCE_FILTER_FIELDS) {
+        const rawColumn = resolveSourceFilterRawColumn(field.value, effectiveMapping, importedDataset.columns ?? []);
+        if (!rawColumn) continue;
+        loadFieldValues(rawColumn, (items) => setSourceValueOptionsByField((current) => ({ ...current, [field.value]: items })));
+      }
+      for (const field of TARGET_FILTER_FIELDS) {
+        const rawColumn = resolveTargetFilterRawColumn(field.value, effectiveMapping, importedDataset.columns ?? []);
+        if (!rawColumn) continue;
+        loadFieldValues(rawColumn, (items) => setTargetValueOptionsByField((current) => ({ ...current, [field.value]: items })));
+      }
+      for (const field of DETAIL_FILTER_FIELDS) {
+        const rawColumn = resolveDetailFilterRawColumn(field.value, effectiveMapping, importedDataset.columns ?? []);
+        if (!rawColumn) continue;
+        loadFieldValues(rawColumn, (items) => setDetailValueOptionsByField((current) => ({ ...current, [field.value]: items })));
+      }
+      if (sourceLabelColumn) {
+        loadFieldValues(sourceLabelColumn, setSourceLabelOptions);
+      }
+      if (targetLabelColumn) {
+        loadFieldValues(targetLabelColumn, setTargetLabelOptions);
+      }
+    }, 0);
+
+    return () => window.clearTimeout(timer);
+  }, [datasetSessionId, effectiveMapping, importedDataset, sourceLabelColumn, targetLabelColumn]);
 
 
 

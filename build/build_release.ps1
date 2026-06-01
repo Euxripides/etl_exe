@@ -63,7 +63,7 @@ if (Test-Path -LiteralPath $readme) {
 if ($IncludeTools) {
     $toolsDir = Join-Path $relDir "tools"
     New-Item -ItemType Directory -Path $toolsDir -Force | Out-Null
-    foreach ($tool in @("license-gen.exe", "machine-code.exe")) {
+    foreach ($tool in @("license-gen.exe", "license-tool.exe", "machine-code.exe")) {
         $toolPath = Join-Path (Join-Path $ProjectRoot "tools") $tool
         if (Test-Path -LiteralPath $toolPath) {
             Copy-Item -LiteralPath $toolPath -Destination $toolsDir -Force

@@ -21,17 +21,21 @@ import (
 )
 
 type FlowSession struct {
-	ID        string              `json:"id"`
-	Files     []string            `json:"files"`
-	FilePaths []string            `json:"-"`
-	Filename  string              `json:"filename"`
-	Columns   []string            `json:"columns"`
-	TotalRows int                 `json:"rows"`
-	Rows      []flow.StandardRow  `json:"-"`
-	Mapping   []flow.FieldMapping `json:"mapping,omitempty"`
-	CreatedAt time.Time           `json:"created_at"`
-	Nodes     int                 `json:"nodes,omitempty"`
-	Edges     int                 `json:"edges,omitempty"`
+	ID           string              `json:"id"`
+	Files        []string            `json:"files"`
+	FilePaths    []string            `json:"file_paths,omitempty"`
+	Filename     string              `json:"filename"`
+	Columns      []string            `json:"columns"`
+	TotalRows    int                 `json:"rows"`
+	Rows         []flow.StandardRow  `json:"-"`
+	RawRows      []flow.RawRow       `json:"-"`
+	ColumnValues map[string][]string `json:"column_values,omitempty"`
+	Mapping      []flow.FieldMapping `json:"mapping,omitempty"`
+	CreatedAt    time.Time           `json:"created_at"`
+	Nodes        int                 `json:"nodes,omitempty"`
+	Edges        int                 `json:"edges,omitempty"`
+	preloadMu    sync.RWMutex
+	Preload      *FlowPreloadCache `json:"-"`
 }
 
 type SessionStore struct {
@@ -114,6 +118,8 @@ type Handler struct {
 	mapping        *flow.MappingStore
 	store          *SessionStore
 	directionStore *flow.DirectionStore
+	importProgress map[string]*ImportProgress
+	importProgMu   sync.Mutex
 }
 
 func RegisterRoutes(r *gin.Engine, cfg *config.Config, ls *license.Store, lic *license.LocalLicense, licErr error, log zerolog.Logger) {
@@ -126,6 +132,7 @@ func RegisterRoutes(r *gin.Engine, cfg *config.Config, ls *license.Store, lic *l
 		mapping:        flow.NewMappingStore(filepath.Join(cfg.DataDir, "mapping_rules.json")),
 		store:          NewSessionStore(filepath.Join(cfg.DataDir, "sessions.json")),
 		directionStore: flow.NewDirectionStore(filepath.Join(cfg.DataDir, "direction_aliases.json")),
+		importProgress: make(map[string]*ImportProgress),
 	}
 
 	if licErr != nil {
@@ -150,6 +157,8 @@ func RegisterRoutes(r *gin.Engine, cfg *config.Config, ls *license.Store, lic *l
 		api.POST("/license/import-activation", h.ImportActivationFile)
 		api.POST("/license/deactivate", h.DeactivateLicense)
 
+		api.GET("/flow/import-progress/:sessionId", h.HandleFlowImportProgress)
+
 		protected := api.Group("")
 		protected.Use(h.LicenseRequired())
 		{
@@ -173,6 +182,7 @@ func RegisterRoutes(r *gin.Engine, cfg *config.Config, ls *license.Store, lic *l
 
 			// Flow-specific routes
 			protected.POST("/flow/import", h.HandleFlowImport)
+			protected.POST("/flow/import-paths", h.HandleFlowImportPaths)
 			protected.POST("/flow/build", h.HandleFlowBuild)
 			protected.POST("/flow/edge-detail/imported", h.HandleFlowEdgeDetail)
 			protected.GET("/flow/edge-detail", h.HandleFlowEdgeDetailGet)
@@ -211,6 +221,13 @@ func (h *Handler) ActivateLicense(c *gin.Context) {
 
 	newLic, err := h.ls.Activate(actCode)
 	if err != nil {
+		if err == license.ErrAlreadyActivated {
+			status := h.ls.Status(h.lic)
+			if status.Licensed {
+				c.JSON(http.StatusOK, license.ActivateResponse{OK: true, Message: "激活成功"})
+				return
+			}
+		}
 		if licErr, ok := err.(*license.LicenseError); ok {
 			c.JSON(http.StatusBadRequest, license.ActivateResponse{OK: false, Message: licErr.Message})
 		} else {
@@ -668,6 +685,7 @@ func (h *Handler) HandleFlowHistoryList(c *gin.Context) {
 			"rows":       fs.TotalRows,
 			"nodes":      fs.Nodes,
 			"edges":      fs.Edges,
+			"file_paths": fs.FilePaths,
 			"created_at": fs.CreatedAt.Format(time.RFC3339),
 			"updated_at": fs.CreatedAt.Unix(),
 		})
@@ -690,13 +708,19 @@ func (h *Handler) HandleFlowHistoryJob(c *gin.Context) {
 		"session_id": session.ID,
 		"name":       coalesce(session.Filename, strings.Join(session.Files, ", ")),
 		"files":      session.Files,
+		"file_paths": session.FilePaths,
 		"rows":       session.TotalRows,
 		"columns":    session.Columns,
+		"sample":     session.RawRows,
 		"created_at": session.CreatedAt.Format(time.RFC3339),
 	}
 
 	if len(session.Mapping) > 0 {
 		result["mapping"] = session.Mapping
+		result["mapping_rule"] = gin.H{
+			"signature": flow.ColumnSignature(session.Columns),
+			"mapping":   session.Mapping,
+		}
 	}
 
 	if len(session.Rows) > 0 {

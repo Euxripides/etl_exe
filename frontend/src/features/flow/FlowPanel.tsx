@@ -74,6 +74,8 @@ export function FlowPanel(props: {
 
   onImportData: (files: UploadFile[]) => Promise<boolean>;
 
+  onImportPaths: (filePaths: string[]) => Promise<boolean>;
+
   onOpenMapping: () => void;
 
   onBuildFilteredGraph: (values: Record<string, unknown> & { source_column?: string; target_column?: string; amount_column?: string; time_column?: string; direction_column?: string }) => Promise<void>;
@@ -387,7 +389,18 @@ export function FlowPanel(props: {
       {props.importProgress.visible && (
         <div style={{ padding: '4px 12px', background: '#f0f2f5', borderBottom: '1px solid #d9d9d9' }}>
           <Progress percent={props.importProgress.percent} status={props.importProgress.status} size="small" />
-          <span style={{ fontSize: 12, color: '#666' }}>{props.importProgress.text}</span>
+          <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, color: '#666' }}>
+            <span>{props.importProgress.text}</span>
+            {props.importProgress.phase === 'parse' && props.importProgress.rowsParsed != null && (
+              <span>
+                {props.importProgress.rowsParsed?.toLocaleString()}
+                {props.importProgress.rowsTotal ? ` / ~${props.importProgress.rowsTotal?.toLocaleString()} 行` : ' 行'}
+                {props.importProgress.etaMs != null && props.importProgress.etaMs > 0
+                  ? ` | 预估剩余 ${Math.ceil(props.importProgress.etaMs / 1000)}秒`
+                  : ''}
+              </span>
+            )}
+          </div>
         </div>
       )}
       <section className="flow-settings-bar">
@@ -555,6 +568,7 @@ export function FlowPanel(props: {
         uploadFiles={uploadFiles}
         onUploadFilesChange={setUploadFiles}
         onImportData={props.onImportData}
+        onImportPaths={props.onImportPaths}
         historyItems={historyItems}
         selectedHistory={selectedHistory}
         onSelectedHistoryChange={setSelectedHistory}

@@ -88,6 +88,8 @@ cmd /c E:\codex\etl_exe\start.bat
 
 **Rule**: If `curl` returns `{"status":"ok"}`, the service is already running. Do NOT call start.bat — proceed directly to the user's task.
 
+**How start.bat works**: It calls `pythonw E:\codex\etl_exe\launch_etl.pyw` which uses `DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP` to launch etl-flow.exe completely outside any terminal's process tracking. Logs go to `dist/etl-flow.log`. Returns in <0.1s. This is the ONLY approach that doesn't hang in VS Code's ConPTY terminal. Do NOT modify start.bat or launch_etl.pyw — any changes risk reintroducing the hang.
+
 ## AI Context Build Rules
 
 When AI tools (OpenCode, Mimo, Codex, Hermes) freeze during "Build · Big Pickle · OpenCode Zen · index" phases:
