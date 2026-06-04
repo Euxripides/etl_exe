@@ -399,8 +399,7 @@ func (h *Handler) ImportFile(c *gin.Context) {
 
 	mapping := flow.AutoMapping(columns)
 
-	sig := flow.ColumnSignature(columns)
-	savedMapping := h.mapping.FindBySignature(sig)
+	_, savedMapping := h.mapping.FindForColumns(columns)
 	if savedMapping != nil {
 		mapping = savedMapping
 	}

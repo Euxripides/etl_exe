@@ -23,11 +23,11 @@ var directionAliases = map[string]string{
 
 var fieldAliases = map[string][]string{
 	"交易时间":   {"交易时间", "交易日期", "时间", "日期", "发生时间", "记账时间", "流水时间", "time", "date", "transaction_time", "trans_date", "occur_time"},
-	"付款方户名": {"付款方户名", "交易方户名", "交易户名", "交易方名称", "付款人", "付款户名", "付款方", "本方户名", "本方名称", "转出户名", "付款人名称", "payer_name", "from_name", "source_name", "付款方名称"},
-	"付款方账号": {"付款方账号", "交易卡号", "交易账号", "付款账号", "付款方卡号", "本方账号", "本方卡号", "本方账户", "转出账号", "转出卡号", "卡号", "账号", "payer_account", "from_account", "source_account", "付款方卡号"},
+	"付款方户名":  {"付款方户名", "交易方户名", "交易户名", "交易方名称", "付款人", "付款户名", "付款方", "本方户名", "本方名称", "转出户名", "付款人名称", "payer_name", "from_name", "source_name", "付款方名称"},
+	"付款方账号":  {"付款方账号", "交易卡号", "交易账号", "付款账号", "付款方卡号", "本方账号", "本方卡号", "本方账户", "转出账号", "转出卡号", "卡号", "账号", "payer_account", "from_account", "source_account", "付款方卡号"},
 	"付款方证件号": {"付款方证件号", "交易方证件号码", "交易证件号码", "交易方证件号", "付款人证件号", "付款人身份证号", "本方证件号", "证件号", "身份证号", "payer_id", "from_id"},
-	"收款方户名": {"收款方户名", "收款人", "收款户名", "收款方", "对方户名", "对手户名", "对方名称", "收款人名称", "payee_name", "to_name", "target_name", "收款方名称"},
-	"收款方账号": {"收款方账号", "交易对手账卡号", "交易对手账号", "收款账号", "收款方卡号", "对方账号", "对手账号", "对方卡号", "对手卡号", "收款人账号", "payee_account", "to_account", "target_account", "收款方卡号"},
+	"收款方户名":  {"收款方户名", "收款人", "收款户名", "收款方", "对方户名", "对手户名", "对方名称", "收款人名称", "payee_name", "to_name", "target_name", "收款方名称"},
+	"收款方账号":  {"收款方账号", "交易对手账卡号", "交易对手账号", "收款账号", "收款方卡号", "对方账号", "对手账号", "对方卡号", "对手卡号", "收款人账号", "payee_account", "to_account", "target_account", "收款方卡号"},
 	"收款方证件号": {"收款方证件号", "收款人证件号", "收款人身份证号", "对方证件号", "对手证件号", "payee_id", "to_id", "target_id"},
 	"交易金额":   {"交易金额", "金额", "发生额", "交易额", "金额(元)", "金额（元）", "amount", "trans_amount", "money", "转账金额"},
 	"收支方向":   {"收支方向", "交易方向", "方向", "收付标志", "借贷标志", "借贷", "收入/支出", "direction", "dc_flag", "dr_cr_flag"},
@@ -39,9 +39,9 @@ var fieldAliases = map[string][]string{
 }
 
 type SavedRule struct {
-	Signature string        `json:"signature"`
+	Signature string         `json:"signature"`
 	Mapping   []FieldMapping `json:"mapping"`
-	Name      string        `json:"name"`
+	Name      string         `json:"name"`
 }
 
 type MappingStore struct {
@@ -86,6 +86,58 @@ func (s *MappingStore) FindBySignature(sig string) []FieldMapping {
 	return nil
 }
 
+func (s *MappingStore) FindForColumns(columns []string) (string, []FieldMapping) {
+	sig := ColumnSignature(columns)
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	for _, rule := range s.Rules {
+		if rule.Signature == sig {
+			return sig, rule.Mapping
+		}
+	}
+
+	columnSet := make(map[string]bool, len(columns))
+	for _, col := range columns {
+		normalized := normalizeColumnName(col)
+		if normalized != "" {
+			columnSet[normalized] = true
+		}
+	}
+
+	var bestRule *SavedRule
+	bestScore := 0
+	for i := range s.Rules {
+		rule := &s.Rules[i]
+		if len(rule.Mapping) == 0 {
+			continue
+		}
+		score := 0
+		compatible := true
+		seen := make(map[string]bool)
+		for _, item := range rule.Mapping {
+			src := normalizeColumnName(item.SourceColumn)
+			if src == "" || seen[src] {
+				continue
+			}
+			seen[src] = true
+			if !columnSet[src] {
+				compatible = false
+				break
+			}
+			score++
+		}
+		if compatible && score > bestScore {
+			bestRule = rule
+			bestScore = score
+		}
+	}
+	if bestRule != nil {
+		return bestRule.Signature, bestRule.Mapping
+	}
+	return sig, nil
+}
+
 func (s *MappingStore) AddRule(name, sig string, mapping []FieldMapping) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -111,13 +163,25 @@ func (s *MappingStore) saveLocked() error {
 
 func ColumnSignature(columns []string) string {
 	sorted := make([]string, len(columns))
-	copy(sorted, columns)
+	for i, col := range columns {
+		sorted[i] = normalizeColumnName(col)
+	}
 	sort.Strings(sorted)
 	h := sha1.New()
 	for _, c := range sorted {
+		if c == "" {
+			continue
+		}
 		h.Write([]byte(c))
+		h.Write([]byte{0})
 	}
 	return fmt.Sprintf("%x", h.Sum(nil))
+}
+
+func normalizeColumnName(col string) string {
+	col = strings.TrimSpace(col)
+	col = strings.TrimPrefix(col, "\ufeff")
+	return col
 }
 
 func AutoMapping(columns []string) []FieldMapping {
@@ -151,8 +215,8 @@ func AutoMapping(columns []string) []FieldMapping {
 						bestScore = score
 						bestMatch = stdField
 					}
-			} else if strings.Contains(normalized, aliasNorm) || strings.Contains(aliasNorm, normalized) {
-				if utf8.RuneCountInString(aliasNorm) > 2 && utf8.RuneCountInString(normalized) > 2 {
+				} else if strings.Contains(normalized, aliasNorm) || strings.Contains(aliasNorm, normalized) {
+					if utf8.RuneCountInString(aliasNorm) > 2 && utf8.RuneCountInString(normalized) > 2 {
 						score := len(aliasNorm)
 						if score > bestScore {
 							bestScore = score

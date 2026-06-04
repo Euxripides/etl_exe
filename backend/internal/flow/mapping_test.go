@@ -512,6 +512,29 @@ func TestMustHaveRequired_Missing(t *testing.T) {
 	}
 }
 
+func TestMappingStoreFindForColumnsFallsBackToCompatibleRule(t *testing.T) {
+	store := &MappingStore{}
+	oldColumns := []string{"交易方户名", "交易卡号", "交易金额", "交易时间", "收付标志"}
+	oldSig := ColumnSignature(oldColumns)
+	oldMapping := []FieldMapping{
+		{SourceColumn: "交易方户名", TargetField: "付款方户名"},
+		{SourceColumn: "交易卡号", TargetField: "付款方账号"},
+		{SourceColumn: "交易金额", TargetField: "交易金额"},
+		{SourceColumn: "交易时间", TargetField: "交易时间"},
+		{SourceColumn: "收付标志", TargetField: "收支方向"},
+	}
+	store.Rules = []SavedRule{{Signature: oldSig, Mapping: oldMapping, Name: "flow_rule"}}
+
+	sig, mapping := store.FindForColumns([]string{"\ufeff交易方户名 ", "交易卡号", "交易金额", "交易时间", "收付标志", "新增字段"})
+
+	if sig != oldSig {
+		t.Fatalf("FindForColumns() signature = %s, want %s", sig, oldSig)
+	}
+	if len(mapping) != len(oldMapping) {
+		t.Fatalf("FindForColumns() mapping length = %d, want %d", len(mapping), len(oldMapping))
+	}
+}
+
 func TestAutoMapping_StripPrefixVariations(t *testing.T) {
 	columns := []string{
 		"交易卡号", "卡号", "本方卡号",

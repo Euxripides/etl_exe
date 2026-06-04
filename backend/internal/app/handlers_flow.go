@@ -17,6 +17,7 @@ import (
 )
 
 const defaultEdgeDetailLimit = 10000
+const maxFlowValueScanRows = 50000
 
 type ImportProgress struct {
 	Status     string                 `json:"status"`
@@ -175,9 +176,6 @@ func (h *Handler) runAsyncImport(sessionID, sessionDir string, fileNames, filePa
 
 	mapping := flow.AutoMapping(columns)
 
-	const maxColumnValues = 500
-	columnValuesMap := make(map[string]map[string]bool)
-
 	estimatedTotalRows := 0
 	for _, path := range filePaths {
 		estimatedTotalRows += flow.EstimateFileRows(path)
@@ -192,81 +190,24 @@ func (h *Handler) runAsyncImport(sessionID, sessionDir string, fileNames, filePa
 			}
 		})
 
-		var headers []string
-		headers, fileRows, _, err := flow.ScanFileWithProgress(path, func(parsed int) {
-			prog.update(func(p *ImportProgress) {
-				p.RowsParsed = totalRows + parsed
-				elapsed := time.Since(startTime).Milliseconds()
-				p.ElapsedMs = elapsed
-				if p.RowsTotal > 0 {
-					if p.RowsParsed > p.RowsTotal {
-						p.RowsTotal = p.RowsParsed
-					}
-					p.Percent = p.RowsParsed * 100 / p.RowsTotal
-					if p.Percent > 99 {
-						p.Percent = 99
-					}
-				} else if len(filePaths) > 0 {
-					fileProgress := idx
-					if parsed > 0 {
-						fileProgress++
-					}
-					if fileProgress > 0 {
-						p.Percent = (fileProgress * 100) / len(filePaths)
-					}
-				}
-				if p.RowsParsed > 0 && elapsed > 0 {
-					rate := float64(p.RowsParsed) / float64(elapsed)
-					if rate > 0 && p.RowsTotal > p.RowsParsed {
-						p.EtaMs = int64(float64(p.RowsTotal-p.RowsParsed) / rate)
-					} else {
-						p.EtaMs = 0
-					}
-				}
-			})
-		}, func(row flow.RawRow) error {
-			if len(columns) == 0 {
-				if len(headers) > 0 {
-					columns = append([]string(nil), headers...)
-				} else {
-					for col := range row {
-						columns = append(columns, col)
-					}
-				}
-				sort.Strings(columns)
-				mapping = flow.AutoMapping(columns)
-			}
-			if len(sample) < 20 {
-				sample = append(sample, cloneRawRow(row))
-				sampleRawRows = append(sampleRawRows, cloneRawRow(row))
-			}
-			for col, val := range row {
-				trimmed := strings.TrimSpace(val)
-				if trimmed == "" {
-					continue
-				}
-				set, ok := columnValuesMap[col]
-				if !ok {
-					set = make(map[string]bool)
-					columnValuesMap[col] = set
-				}
-				set[trimmed] = true
-				if len(set) > maxColumnValues*2 {
-					delete(set, trimmed)
-				}
-			}
-			return nil
-		})
-		if err != nil || fileRows == 0 {
+		info, err := flow.InspectFile(path, 20-len(sample))
+		if err != nil || info == nil || info.TotalRows == 0 {
 			continue
 		}
-		if len(columns) == 0 && len(headers) > 0 {
-			columns = append([]string(nil), headers...)
-			sort.Strings(columns)
+
+		if len(columns) == 0 && len(info.Headers) > 0 {
+			columns = append([]string(nil), info.Headers...)
 			mapping = flow.AutoMapping(columns)
 		}
+		for _, row := range info.Sample {
+			if len(sample) >= 20 {
+				break
+			}
+			sample = append(sample, cloneRawRow(row))
+			sampleRawRows = append(sampleRawRows, cloneRawRow(row))
+		}
 
-		totalRows += fileRows
+		totalRows += info.TotalRows
 
 		prog.update(func(p *ImportProgress) {
 			p.FilesDone = idx + 1
@@ -276,6 +217,20 @@ func (h *Handler) runAsyncImport(sessionID, sessionDir string, fileNames, filePa
 			} else {
 				p.RowsTotal = totalRows
 			}
+			if p.RowsTotal > 0 {
+				p.Percent = p.RowsParsed * 100 / p.RowsTotal
+				if p.Percent > 99 {
+					p.Percent = 99
+				}
+			} else {
+				p.Percent = ((idx + 1) * 100) / len(filePaths)
+				if p.Percent > 99 {
+					p.Percent = 99
+				}
+			}
+			elapsed := time.Since(startTime).Milliseconds()
+			p.ElapsedMs = elapsed
+			p.EtaMs = 0
 		})
 	}
 
@@ -295,34 +250,19 @@ func (h *Handler) runAsyncImport(sessionID, sessionDir string, fileNames, filePa
 		p.RowsTotal = totalRows
 	})
 
-	columnValues := make(map[string][]string, len(columnValuesMap))
-	for col, set := range columnValuesMap {
-		values := make([]string, 0, len(set))
-		for v := range set {
-			values = append(values, v)
-		}
-		sort.Strings(values)
-		if len(values) > maxColumnValues {
-			values = values[:maxColumnValues]
-		}
-		columnValues[col] = values
-	}
-
 	h.store.Set(sessionID, &FlowSession{
-		ID:           sessionID,
-		Files:        fileNames,
-		FilePaths:    filePaths,
-		Columns:      columns,
-		TotalRows:    totalRows,
-		RawRows:      sampleRawRows,
-		ColumnValues: columnValues,
-		CreatedAt:    time.Now(),
-		Mapping:      mapping,
+		ID:        sessionID,
+		Files:     fileNames,
+		FilePaths: filePaths,
+		Columns:   columns,
+		TotalRows: totalRows,
+		RawRows:   sampleRawRows,
+		CreatedAt: time.Now(),
+		Mapping:   mapping,
 	})
 
 	var mappingRule interface{}
-	sig := flow.ColumnSignature(columns)
-	savedMapping := h.mapping.FindBySignature(sig)
+	sig, savedMapping := h.mapping.FindForColumns(columns)
 	if savedMapping != nil {
 		mappingRule = map[string]interface{}{
 			"signature": sig,
@@ -344,6 +284,7 @@ func (h *Handler) runAsyncImport(sessionID, sessionDir string, fileNames, filePa
 			"mapping_rule": mappingRule,
 		}
 	})
+
 }
 
 func (p *ImportProgress) update(fn func(p *ImportProgress)) {
@@ -358,6 +299,114 @@ func cloneRawRow(row flow.RawRow) flow.RawRow {
 		cloned[k] = v
 	}
 	return cloned
+}
+
+func rawValueForColumn(row flow.RawRow, column string) string {
+	if val, ok := row[column]; ok {
+		return val
+	}
+	normalizedColumn := normalizeRawColumnName(column)
+	for key, val := range row {
+		if normalizeRawColumnName(key) == normalizedColumn {
+			return val
+		}
+	}
+	return ""
+}
+
+func normalizeRawColumnName(column string) string {
+	return strings.TrimPrefix(strings.TrimSpace(column), "\ufeff")
+}
+
+func collectColumnValuesForColumn(filePaths []string, column, searchLower string, limit, maxRows int) []string {
+	seen := make(map[string]bool)
+	var values []string
+	rowsScanned := 0
+	for _, path := range filePaths {
+		_, _, _, _ = flow.ScanFileWithProgress(path, nil, func(row flow.RawRow) error {
+			rowsScanned++
+			val := strings.TrimSpace(rawValueForColumn(row, column))
+			if val == "" {
+				if maxRows > 0 && rowsScanned >= maxRows {
+					return flow.ErrStopScan
+				}
+				return nil
+			}
+			if searchLower != "" && !strings.Contains(strings.ToLower(val), searchLower) {
+				if maxRows > 0 && rowsScanned >= maxRows {
+					return flow.ErrStopScan
+				}
+				return nil
+			}
+			if !seen[val] && len(values) < limit {
+				seen[val] = true
+				values = append(values, val)
+			}
+			if len(values) >= limit || (maxRows > 0 && rowsScanned >= maxRows) {
+				return flow.ErrStopScan
+			}
+			return nil
+		})
+		if len(values) >= limit || (maxRows > 0 && rowsScanned >= maxRows) {
+			break
+		}
+	}
+	sort.Strings(values)
+	return values
+}
+
+func collectColumnValuesFromRows(rows []flow.RawRow, column, searchLower string, limit int) []string {
+	seen := make(map[string]bool)
+	var values []string
+	for _, row := range rows {
+		val := strings.TrimSpace(rawValueForColumn(row, column))
+		if val == "" {
+			continue
+		}
+		if searchLower != "" && !strings.Contains(strings.ToLower(val), searchLower) {
+			continue
+		}
+		if !seen[val] && len(values) < limit {
+			seen[val] = true
+			values = append(values, val)
+		}
+		if len(values) >= limit {
+			break
+		}
+	}
+	sort.Strings(values)
+	return values
+}
+
+func cacheColumnValuesForColumn(h *Handler, sessionID, column string, values []string) {
+	if len(values) == 0 {
+		return
+	}
+	fs, ok := h.store.Get(sessionID)
+	if !ok {
+		return
+	}
+	if fs.ColumnValues == nil {
+		fs.ColumnValues = make(map[string][]string)
+	}
+	fs.ColumnValues[column] = append([]string(nil), values...)
+	h.store.Set(sessionID, fs)
+}
+
+func cachedColumnValues(columnValues map[string][]string, column string) ([]string, bool) {
+	if len(columnValues) == 0 {
+		return nil, false
+	}
+	if values, ok := columnValues[column]; ok {
+		return values, true
+	}
+	normalizedColumn := normalizeRawColumnName(column)
+	for key, values := range columnValues {
+		if normalizeRawColumnName(key) == normalizedColumn {
+			return values, true
+		}
+	}
+	return nil, false
 }
 
 func (h *Handler) setImportProgress(id string, p *ImportProgress) {
@@ -609,7 +658,7 @@ func (h *Handler) HandleFlowEdgeDetail(c *gin.Context) {
 		result = append(result, edgeDetailRowMap(row, source, target))
 	}
 
-	columns := extractColumns(result)
+	columns := extractEdgeDetailColumns(result, fs.Columns)
 
 	var totalAmount float64
 	for _, row := range result {
@@ -685,7 +734,7 @@ func (h *Handler) preloadFlowSessionDetails(sessionID string, rows []flow.Standa
 		entry.ReturnedRows = len(entry.Rows)
 		entry.Truncated = entry.TotalRows > entry.ReturnedRows
 		entry.Complete = entry.ReturnedRows >= entry.TotalRows
-		entry.Columns = extractColumns(entry.Rows)
+		entry.Columns = extractEdgeDetailColumns(entry.Rows, fs.Columns)
 	}
 
 	fs.setPreload(&FlowPreloadCache{
@@ -801,40 +850,13 @@ func (h *Handler) HandleFlowValues(c *gin.Context) {
 
 	searchLower := strings.ToLower(strings.TrimSpace(payload.Search))
 
-	if len(fs.ColumnValues) > 0 {
-		cached, ok := fs.ColumnValues[payload.Column]
-		if ok {
-			var values []string
-			for _, val := range cached {
-				if searchLower != "" && !strings.Contains(strings.ToLower(val), searchLower) {
-					continue
-				}
-				if len(values) < payload.Limit {
-					values = append(values, val)
-				}
-			}
-			c.JSON(200, gin.H{"values": values, "session_id": payload.SessionID})
-			return
-		}
-	}
-
-	if len(fs.RawRows) > 0 {
-		seen := make(map[string]bool)
+	if cached, ok := cachedColumnValues(fs.ColumnValues, payload.Column); ok {
 		var values []string
-		for _, row := range fs.RawRows {
-			val, ok := row[payload.Column]
-			if !ok {
-				continue
-			}
-			val = strings.TrimSpace(val)
-			if val == "" {
-				continue
-			}
+		for _, val := range cached {
 			if searchLower != "" && !strings.Contains(strings.ToLower(val), searchLower) {
 				continue
 			}
-			if !seen[val] && len(values) < payload.Limit {
-				seen[val] = true
+			if len(values) < payload.Limit {
 				values = append(values, val)
 			}
 		}
@@ -842,58 +864,25 @@ func (h *Handler) HandleFlowValues(c *gin.Context) {
 		return
 	}
 
-	type fileResult struct {
-		values []string
-	}
-	results := make(chan fileResult, len(fs.FilePaths))
-
-	for _, path := range fs.FilePaths {
-		go func(fp string) {
-			var vals []string
-			rows, _, err := flow.ReadFile(fp)
-			if err != nil || len(rows) == 0 {
-				results <- fileResult{}
-				return
+	if len(fs.FilePaths) > 0 {
+		values := collectColumnValuesForColumn(fs.FilePaths, payload.Column, searchLower, payload.Limit, maxFlowValueScanRows)
+		if len(values) > 0 {
+			if searchLower == "" {
+				cacheColumnValuesForColumn(h, payload.SessionID, payload.Column, values)
 			}
-			fileSeen := make(map[string]bool)
-			for _, row := range rows {
-				val, ok := row[payload.Column]
-				if !ok {
-					continue
-				}
-				val = strings.TrimSpace(val)
-				if val == "" {
-					continue
-				}
-				if searchLower != "" && !strings.Contains(strings.ToLower(val), searchLower) {
-					continue
-				}
-				if !fileSeen[val] {
-					fileSeen[val] = true
-					vals = append(vals, val)
-				}
-			}
-			results <- fileResult{values: vals}
-		}(path)
+			c.JSON(200, gin.H{"values": values, "session_id": payload.SessionID})
+			return
+		}
 	}
 
-	seen := make(map[string]bool)
-	var values []string
-	for range fs.FilePaths {
-		r := <-results
-		for _, v := range r.values {
-			if !seen[v] && len(values) < payload.Limit {
-				seen[v] = true
-				values = append(values, v)
-			}
-		}
-		if len(values) >= payload.Limit {
-			break
-		}
+	if len(fs.RawRows) > 0 {
+		values := collectColumnValuesFromRows(fs.RawRows, payload.Column, searchLower, payload.Limit)
+		c.JSON(200, gin.H{"values": values, "session_id": payload.SessionID})
+		return
 	}
 
 	c.JSON(200, gin.H{
-		"values":     values,
+		"values":     []string{},
 		"session_id": payload.SessionID,
 	})
 }
@@ -957,13 +946,10 @@ func (h *Handler) HandleFlowDirectionCheck(c *gin.Context) {
 	}
 
 	for _, path := range fs.FilePaths {
-		rows, _, err := flow.ReadFile(path)
-		if err != nil || len(rows) == 0 {
-			continue
-		}
-		for _, row := range rows {
-			recordUnknownDirectionValue(strings.TrimSpace(row[payload.Column]), h.directionStore, seen, &unknown)
-		}
+		_, _, _, _ = flow.ScanFileWithProgress(path, nil, func(row flow.RawRow) error {
+			recordUnknownDirectionValue(strings.TrimSpace(rawValueForColumn(row, payload.Column)), h.directionStore, seen, &unknown)
+			return nil
+		})
 	}
 
 	c.JSON(200, gin.H{
@@ -1385,13 +1371,52 @@ func previewRows(rows []flow.StandardRow, maxRows int) ([]flow.RawRow, []string)
 	return preview, cols
 }
 
+func extractEdgeDetailColumns(rows []map[string]interface{}, sourceColumns []string) []string {
+	if len(rows) == 0 {
+		return nil
+	}
+	available := make(map[string]bool, len(rows[0]))
+	for key := range rows[0] {
+		available[key] = true
+	}
+
+	var cols []string
+	seen := make(map[string]bool)
+	add := func(column string) {
+		if column == "" || seen[column] || !available[column] {
+			return
+		}
+		seen[column] = true
+		cols = append(cols, column)
+	}
+
+	for _, column := range sourceColumns {
+		add(column)
+	}
+
+	derivedColumns := []string{"流向源", "流向目标"}
+	for _, column := range derivedColumns {
+		add(column)
+	}
+
+	var rest []string
+	for key := range rows[0] {
+		if !seen[key] {
+			rest = append(rest, key)
+		}
+	}
+	sort.Strings(rest)
+	cols = append(cols, rest...)
+	return cols
+}
+
 func extractColumns(rows []map[string]interface{}) []string {
 	if len(rows) == 0 {
 		return nil
 	}
 	var cols []string
-	for k := range rows[0] {
-		cols = append(cols, k)
+	for key := range rows[0] {
+		cols = append(cols, key)
 	}
 	sort.Strings(cols)
 	return cols

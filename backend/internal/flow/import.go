@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/csv"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -23,6 +24,15 @@ type FileReader interface {
 }
 
 type RowHandler func(RawRow) error
+
+var ErrStopScan = errors.New("stop scan")
+
+type FileInspectResult struct {
+	Headers   []string
+	TotalRows int
+	Sample    []RawRow
+	Errors    []error
+}
 
 type CSVFileReader struct {
 	Path     string
@@ -154,10 +164,14 @@ func scanCSVFile(path, encoding string, progress ProgressFn, rowFn RowHandler) (
 
 		row, hasData := rawRowFromCells(record, headers)
 		if hasData {
-			if err := rowFn(row); err != nil {
+			err := rowFn(row)
+			rowCount++
+			if err != nil {
+				if errors.Is(err, ErrStopScan) {
+					break
+				}
 				errs = append(errs, err)
 			}
-			rowCount++
 		}
 		if progress != nil && rowCount%5000 == 0 {
 			progress(rowCount)
@@ -236,6 +250,10 @@ func estimateExcelDataRows(path string) int {
 	}
 	defer f.Close()
 
+	return estimateExcelDataRowsFromFile(f)
+}
+
+func estimateExcelDataRowsFromFile(f *excelize.File) int {
 	total := 0
 	for _, sheet := range f.GetSheetList() {
 		ref, err := f.GetSheetDimension(sheet)
@@ -284,8 +302,12 @@ func scanExcelFile(path string, progress ProgressFn, rowFn RowHandler) ([]string
 
 	progressInterval := 5000
 	lastReported := 0
+	stop := false
 
 	for _, sheet := range sheets {
+		if stop {
+			break
+		}
 		iter, err := f.Rows(sheet)
 		if err != nil {
 			continue
@@ -305,20 +327,30 @@ func scanExcelFile(path string, progress ProgressFn, rowFn RowHandler) ([]string
 					}
 				} else if !isHeaderRow(rowData, headers) {
 					if row, ok := rawRowFromCells(rowData, headers); ok {
-						if err := rowFn(row); err != nil {
+						err := rowFn(row)
+						rowCount++
+						if err != nil {
+							if errors.Is(err, ErrStopScan) {
+								stop = true
+								break
+							}
 							errs = append(errs, err)
 						}
-						rowCount++
 					}
 				}
 				rowIdx++
 				continue
 			}
 			if row, ok := rawRowFromCells(rowData, headers); ok {
-				if err := rowFn(row); err != nil {
+				err := rowFn(row)
+				rowCount++
+				if err != nil {
+					if errors.Is(err, ErrStopScan) {
+						stop = true
+						break
+					}
 					errs = append(errs, err)
 				}
-				rowCount++
 			}
 			rowIdx++
 			if progress != nil && rowCount-lastReported >= progressInterval {
@@ -359,6 +391,170 @@ func rawRowFromCells(cells []string, headers []string) (RawRow, bool) {
 		}
 	}
 	return row, hasData
+}
+
+func InspectFile(path string, sampleLimit int) (*FileInspectResult, error) {
+	ext := strings.ToLower(filepath.Ext(path))
+	switch ext {
+	case ".csv", ".tsv", ".txt":
+		return inspectCSVFile(path, sampleLimit)
+	case ".xlsx", ".xlsm", ".xls":
+		return inspectExcelFile(path, sampleLimit)
+	default:
+		return nil, fmt.Errorf("涓嶆敮鎸佺殑鏂囦欢鏍煎紡: %s", ext)
+	}
+}
+
+func inspectCSVFile(path string, sampleLimit int) (*FileInspectResult, error) {
+	if sampleLimit < 0 {
+		sampleLimit = 0
+	}
+
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, fmt.Errorf("open file failed: %w", err)
+	}
+	defer f.Close()
+
+	const peekSize = 4096
+	peek := make([]byte, peekSize)
+	n, _ := io.ReadFull(f, peek)
+	if n == 0 {
+		return nil, fmt.Errorf("file is empty")
+	}
+	enc := detectEncoding(peek[:n])
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return nil, fmt.Errorf("seek file failed: %w", err)
+	}
+
+	decoded, err := decodeReader(f, enc)
+	if err != nil {
+		return nil, fmt.Errorf("decode failed: %w", err)
+	}
+
+	csvReader := csv.NewReader(bufio.NewReaderSize(decoded, 64*1024))
+	csvReader.LazyQuotes = true
+	csvReader.TrimLeadingSpace = true
+	if strings.EqualFold(filepath.Ext(path), ".tsv") {
+		csvReader.Comma = '\t'
+	}
+
+	headerRecord, err := csvReader.Read()
+	if err != nil {
+		return nil, fmt.Errorf("read CSV header failed: %w", err)
+	}
+
+	headers := make([]string, len(headerRecord))
+	for i, h := range headerRecord {
+		headers[i] = strings.TrimSpace(h)
+	}
+
+	var sample []RawRow
+	var errs []error
+	for len(sample) < sampleLimit {
+		record, err := csvReader.Read()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			errs = append(errs, fmt.Errorf("CSV parse error: %w", err))
+			continue
+		}
+		row, hasData := rawRowFromCells(record, headers)
+		if hasData {
+			sample = append(sample, row)
+		}
+	}
+
+	totalRows := EstimateFileRows(path)
+	if totalRows < len(sample) {
+		totalRows = len(sample)
+	}
+	return &FileInspectResult{
+		Headers:   headers,
+		TotalRows: totalRows,
+		Sample:    sample,
+		Errors:    errs,
+	}, nil
+}
+
+func inspectExcelFile(path string, sampleLimit int) (*FileInspectResult, error) {
+	if sampleLimit < 0 {
+		sampleLimit = 0
+	}
+
+	f, err := excelize.OpenFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("鎵撳紑Excel澶辫触: %w", err)
+	}
+	defer f.Close()
+
+	sheets := f.GetSheetList()
+	if len(sheets) == 0 {
+		return nil, fmt.Errorf("Excel file has no worksheets")
+	}
+
+	var headers []string
+	var sample []RawRow
+	var errs []error
+	for _, sheet := range sheets {
+		if len(sample) >= sampleLimit && len(headers) > 0 {
+			break
+		}
+
+		iter, err := f.Rows(sheet)
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+
+		rowIdx := 0
+		for iter.Next() {
+			rowData, err := iter.Columns()
+			if err != nil {
+				errs = append(errs, err)
+				continue
+			}
+			if rowIdx == 0 {
+				if len(headers) == 0 {
+					headers = make([]string, len(rowData))
+					for i, h := range rowData {
+						headers[i] = strings.TrimSpace(h)
+					}
+					rowIdx++
+					continue
+				}
+				if isHeaderRow(rowData, headers) {
+					rowIdx++
+					continue
+				}
+			}
+			if len(sample) < sampleLimit {
+				if row, ok := rawRowFromCells(rowData, headers); ok {
+					sample = append(sample, row)
+				}
+			}
+			rowIdx++
+			if len(sample) >= sampleLimit {
+				break
+			}
+		}
+		iter.Close()
+	}
+
+	totalRows := estimateExcelDataRowsFromFile(f)
+	if totalRows < len(sample) {
+		totalRows = len(sample)
+	}
+	if len(headers) == 0 {
+		return nil, fmt.Errorf("file is empty or only has headers")
+	}
+	return &FileInspectResult{
+		Headers:   headers,
+		TotalRows: totalRows,
+		Sample:    sample,
+		Errors:    errs,
+	}, nil
 }
 
 func ReadFile(path string) ([]RawRow, []error, error) {

@@ -9,7 +9,7 @@ All PowerShell scripts in `build/` assume `E:\codex\etl_exe` as project root (ha
 - **Full build** (clean install + test + vendor): `.\build\build_exe.ps1 [-ActivationHours N]`
 - **Fast rebuild** (skip vendor/tests, reuses node_modules): `.\build\rebuild_fast.ps1`
 - **Run after build**: `.\build\run_exe.ps1`
-- **Manual backend build** (no frontend rebuild): `cd backend; go build -o "..\dist\etl-flow.exe" -ldflags="-s -w" .\cmd\etl-flow`
+- **Manual backend build** (no frontend rebuild): `cd backend && set GOOS=windows&& set GOARCH=amd64&& set CGO_ENABLED=0&& go build -o "..\dist\etl-flow.exe" -ldflags="-s -w" .\cmd\etl-flow`
 - **Single test package**: `cd backend; go test ./internal/flow/...`
 
 The server listens on `127.0.0.1:15978` only. Health check: `GET /api/health`. All other API endpoints require a valid license.
@@ -84,7 +84,7 @@ cmd /c E:\codex\etl_exe\start.bat
 | Check health | `curl -s --max-time 5 http://127.0.0.1:15978/api/health` |
 | Start (if needed) | `cmd /c E:\codex\etl_exe\start.bat` |
 | Stop | `cmd /c E:\codex\etl_exe\stop.bat` |
-| Build | `cd E:/codex/etl_exe/backend && go build -o ../dist/etl-flow.exe -ldflags="-s -w" ./cmd/etl-flow` |
+| Build | `cd /d E:\codex\etl_exe\backend && set GOOS=windows&& set GOARCH=amd64&& set CGO_ENABLED=0&& go build -o ..\dist\etl-flow.exe -ldflags="-s -w" .\cmd\etl-flow` |
 
 **Rule**: If `curl` returns `{"status":"ok"}`, the service is already running. Do NOT call start.bat — proceed directly to the user's task.
 
