@@ -8,7 +8,7 @@ import {
   type NodeProps,
 } from '@xyflow/react';
 import { useEffect, type CSSProperties, type ReactNode } from 'react';
-import { FLOW_NODE_ICON_SIZE, FLOW_NODE_LABEL_WIDTH, type DynamicAnchor } from './flowTypes';
+import { FLOW_NODE_ICON_SIZE, FLOW_NODE_LABEL_WIDTH, type DynamicAnchor, type LineType } from './flowTypes';
 
 export function FlowEntityNode(props: NodeProps) {
   const dynamicHandles = dedupeDynamicAnchors((props.data.dynamicHandles as DynamicAnchor[] | undefined) ?? []);
@@ -114,8 +114,9 @@ export function DirectionalFlowEdge(props: EdgeProps) {
   const labelOffset = Math.sign(offset || 1) * Math.max(Math.abs(offset) * 1.25, 16);
   const labelX = (props.sourceX + props.targetX) / 2 + (-dy / length) * labelOffset;
   const labelY = (props.sourceY + props.targetY) / 2 + (dx / length) * labelOffset;
-  const path = `M ${sourceX},${sourceY} L ${targetX},${targetY}`;
-  const hitPath = `M ${hitSourceX},${hitSourceY} L ${hitTargetX},${hitTargetY}`;
+  const lineType = normalizeLineType(props.data?.lineType);
+  const path = edgePathForLineType(lineType, sourceX, sourceY, targetX, targetY);
+  const hitPath = edgePathForLineType(lineType, hitSourceX, hitSourceY, hitTargetX, hitTargetY);
   const style = props.selected
     ? {
         ...(props.style ?? {}),
@@ -197,6 +198,22 @@ function styleForDynamicAnchor(anchor: DynamicAnchor): CSSProperties {
   if (anchor.side === 'bottom') return { ...base, left: iconLeft + iconOffset, top: FLOW_NODE_ICON_SIZE };
   if (anchor.side === 'left') return { ...base, left: iconLeft, top: iconOffset };
   return { ...base, left: iconLeft + FLOW_NODE_ICON_SIZE, top: iconOffset };
+}
+
+function normalizeLineType(value: unknown): LineType {
+  return value === 'step' || value === 'smoothstep' ? value : 'straight';
+}
+
+function edgePathForLineType(type: LineType, sourceX: number, sourceY: number, targetX: number, targetY: number) {
+  if (type === 'step') {
+    const midX = (sourceX + targetX) / 2;
+    return `M ${sourceX},${sourceY} L ${midX},${sourceY} L ${midX},${targetY} L ${targetX},${targetY}`;
+  }
+  if (type === 'smoothstep') {
+    const midX = (sourceX + targetX) / 2;
+    return `M ${sourceX},${sourceY} C ${midX},${sourceY} ${midX},${targetY} ${targetX},${targetY}`;
+  }
+  return `M ${sourceX},${sourceY} L ${targetX},${targetY}`;
 }
 
 function clamp(value: number, min: number, max: number) {

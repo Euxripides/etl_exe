@@ -1,1 +1,21 @@
-[]
+{
+  "timestamp": "2026-06-04T18:17:22.551Z",
+  "baseUrl": "http://127.0.0.1:15978",
+  "isLicensed": true,
+  "networkErrors": [],
+  "consoleErrors": [],
+  "pageErrors": [],
+  "forbiddenUrls": [],
+  "cdnRequests": [],
+  "summary": {
+    "networkErrorCount": 0,
+    "consoleErrorCount": 0,
+    "pageErrorCount": 0,
+    "forbiddenUrlCount": 0,
+    "cdnRequestCount": 0,
+    "has404": false,
+    "has500": false,
+    "hasForbiddenApi": false,
+    "hasExternalRequests": false
+  }
+}

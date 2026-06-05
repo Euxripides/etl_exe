@@ -1,7 +1,7 @@
 import type { Edge, Node } from '@xyflow/react';
 import { toCanvas, toSvg } from 'html-to-image';
 import JSZip from 'jszip';
-import type { CanvasImageExportFormat, GraphExportFormat, GraphExportPayload, GraphLayer } from './flowTypes';
+import type { CanvasImageExportFormat, GraphExportEdge, GraphExportFormat, GraphExportPayload, GraphLayer } from './flowTypes';
 
 const EXPORT_PADDING = 120;
 const MAX_RASTER_DIMENSION = 12000;
@@ -365,13 +365,36 @@ export function buildDrawio(payload: GraphExportPayload) {
 
 export async function buildXMind(payload: GraphExportPayload) {
   const zip = new JSZip();
-  const topicIds = new Map(payload.nodes.map((node, index) => [node.id, `topic-${index}`]));
-  const topics = payload.nodes.map((node) => ({
-    id: topicIds.get(node.id),
-    class: 'topic',
-    title: node.label,
-    labels: node.tags,
-  }));
+  const outgoing = new Map<string, GraphExportEdge[]>();
+  for (const edge of payload.edges) {
+    const items = outgoing.get(edge.source) ?? [];
+    items.push(edge);
+    outgoing.set(edge.source, items);
+  }
+  for (const items of outgoing.values()) {
+    items.sort((a, b) => b.amount - a.amount);
+  }
+  const topics = payload.nodes
+    .slice()
+    .sort((a, b) => a.label.localeCompare(b.label, 'zh-CN'))
+    .map((node, nodeIndex) => {
+      const children = (outgoing.get(node.id) ?? []).map((edge, edgeIndex) => ({
+        id: `topic-${nodeIndex}-edge-${edgeIndex}`,
+        class: 'topic',
+        title: `${edge.targetLabel} | ${edge.label || `${formatMoney(edge.amount)} / ${edge.tx_count}笔`}`,
+        labels: compactStrings([edge.first_time && `首次 ${edge.first_time}`, edge.last_time && `最近 ${edge.last_time}`]),
+      }));
+      const topic: Record<string, unknown> = {
+        id: `topic-${nodeIndex}`,
+        class: 'topic',
+        title: node.label,
+        labels: node.tags,
+      };
+      if (children.length) {
+        topic.children = { attached: children };
+      }
+      return topic;
+    });
   const content = [
     {
       id: 'sheet-1',
@@ -383,13 +406,6 @@ export async function buildXMind(payload: GraphExportPayload) {
         title: '资金流向图',
         children: { attached: topics },
       },
-      relationships: payload.edges.map((edge, index) => ({
-        id: `relationship-${index}`,
-        class: 'relationship',
-        end1Id: topicIds.get(edge.source),
-        end2Id: topicIds.get(edge.target),
-        title: edge.label || `${formatMoney(edge.amount)} / ${edge.tx_count}`,
-      })),
     },
   ];
   zip.file('content.json', JSON.stringify(content, null, 2));
@@ -458,6 +474,11 @@ function toExportNumber(value: unknown) {
   const number = Number(value ?? 0);
   return Number.isFinite(number) ? number : 0;
 }
+
+function compactStrings(values: Array<string | false | undefined>) {
+  return values.filter((value): value is string => Boolean(value));
+}
+
 function formatMoney(value: number) {
   return Number(value || 0).toLocaleString('zh-CN', { maximumFractionDigits: 0 });
 }

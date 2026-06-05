@@ -2,6 +2,7 @@ package app
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
@@ -17,7 +18,9 @@ import (
 )
 
 const defaultEdgeDetailLimit = 10000
-const maxFlowValueScanRows = 50000
+const maxFlowValueScanRows = 200000
+const maxCachedColumnValues = 300
+const maxPreloadDetailRows = 20000
 
 type ImportProgress struct {
 	Status     string                 `json:"status"`
@@ -257,6 +260,11 @@ func (h *Handler) runAsyncImport(sessionID, sessionDir string, fileNames, filePa
 		Columns:   columns,
 		TotalRows: totalRows,
 		RawRows:   sampleRawRows,
+		ColumnValues: collectColumnValuesFromRowsByColumn(
+			sampleRawRows,
+			columns,
+			maxCachedColumnValues,
+		),
 		CreatedAt: time.Now(),
 		Mapping:   mapping,
 	})
@@ -378,6 +386,39 @@ func collectColumnValuesFromRows(rows []flow.RawRow, column, searchLower string,
 	return values
 }
 
+func collectColumnValuesFromRowsByColumn(rows []flow.RawRow, columns []string, limit int) map[string][]string {
+	if len(rows) == 0 || len(columns) == 0 {
+		return nil
+	}
+	if limit <= 0 {
+		limit = maxCachedColumnValues
+	}
+	seenByColumn := make(map[string]map[string]bool, len(columns))
+	valuesByColumn := make(map[string][]string, len(columns))
+	for _, row := range rows {
+		for _, column := range columns {
+			val := strings.TrimSpace(rawValueForColumn(row, column))
+			if val == "" {
+				continue
+			}
+			seen := seenByColumn[column]
+			if seen == nil {
+				seen = make(map[string]bool)
+				seenByColumn[column] = seen
+			}
+			if seen[val] || len(valuesByColumn[column]) >= limit {
+				continue
+			}
+			seen[val] = true
+			valuesByColumn[column] = append(valuesByColumn[column], val)
+		}
+	}
+	for column := range valuesByColumn {
+		sort.Strings(valuesByColumn[column])
+	}
+	return valuesByColumn
+}
+
 func cacheColumnValuesForColumn(h *Handler, sessionID, column string, values []string) {
 	if len(values) == 0 {
 		return
@@ -475,10 +516,12 @@ func (h *Handler) HandleFlowBuild(c *gin.Context) {
 		c.JSON(404, gin.H{"detail": "会话不存在"})
 		return
 	}
+	fs.buildMu.Lock()
+	defer fs.buildMu.Unlock()
 
 	mapping := buildFieldMapping(payload)
 
-	allRows, formatWarnings := h.readAndStandardize(fs, mapping)
+	buildResult, formatWarnings := h.buildFlowFromSession(fs, mapping, payload)
 
 	if formatWarnings != nil {
 		parts := buildFormatErrorParts(formatWarnings)
@@ -501,77 +544,47 @@ func (h *Handler) HandleFlowBuild(c *gin.Context) {
 		return
 	}
 
-	unknownDirs := checkUnknownDirections(allRows, h.directionStore)
-	if len(unknownDirs) > 0 {
-		c.JSON(400, gin.H{
-			"detail": map[string]interface{}{
-				"code":    "unknown_flow_directions",
-				"message": "发现未知收付标志：" + strings.Join(unknownDirs, "、"),
-				"values":  unknownDirs,
-			},
-		})
-		return
-	}
-
-	filtered := applyFilterPayload(allRows, payload)
-
-	preview, columns := previewRows(filtered, 200)
-
-	summary := flow.BuildSummary(filtered)
-
-	maxEdges := 600
-	sourceFilters, _ := payload["source_filters"].([]interface{})
-	targetFilters, _ := payload["target_filters"].([]interface{})
-	detailFilters, _ := payload["detail_filters"].([]interface{})
-	startDate, _ := payload["start_date"].(string)
-	endDate, _ := payload["end_date"].(string)
-	if me, ok := payload["max_edges"].(float64); ok && me > 0 {
-		maxEdges = int(me)
-	} else if hasFilter(sourceFilters) || hasFilter(targetFilters) || hasFilter(detailFilters) ||
-		strings.TrimSpace(startDate) != "" || strings.TrimSpace(endDate) != "" {
-		maxEdges = 5000
-	}
-
-	graph := flow.BuildFlowGraph(filtered, maxEdges)
-
 	// Update session with build results for history
-	fs.Rows = filtered
+	fs.Rows = buildResult.CacheRows
+	fs.Mapping = mapping
 	fs.Nodes = 0
 	fs.Edges = 0
-	if graph.Nodes != nil {
-		fs.Nodes = len(graph.Nodes)
+	if buildResult.Graph != nil && buildResult.Graph.Nodes != nil {
+		fs.Nodes = len(buildResult.Graph.Nodes)
 	}
-	if graph.Edges != nil {
-		fs.Edges = len(graph.Edges)
+	if buildResult.Graph != nil && buildResult.Graph.Edges != nil {
+		fs.Edges = len(buildResult.Graph.Edges)
 	}
 	fs.setPreload(nil)
 	h.store.Set(fs.ID, fs)
 
 	resp := gin.H{
-		"nodes":      graph.Nodes,
-		"edges":      graph.Edges,
-		"meta":       graph.Meta,
-		"columns":    columns,
-		"preview":    preview,
-		"rows":       len(filtered),
+		"nodes":      buildResult.Graph.Nodes,
+		"edges":      buildResult.Graph.Edges,
+		"meta":       buildResult.Graph.Meta,
+		"columns":    buildResult.Columns,
+		"preview":    buildResult.Preview,
+		"rows":       buildResult.Rows,
 		"session_id": sessionID,
-		"summary":    summary,
+		"summary":    buildResult.Summary,
 	}
 	if formatWarnings != nil {
 		resp["format_warnings"] = formatWarnings
 	}
 	c.JSON(200, resp)
 
-	go h.preloadFlowSessionDetails(sessionID, filtered, graph, map[string]interface{}{
-		"source_filters":      payload["source_filters"],
-		"target_filters":      payload["target_filters"],
-		"detail_filters":      payload["detail_filters"],
-		"source_label_values": payload["source_label_values"],
-		"target_label_values": payload["target_label_values"],
-		"directions":          payload["directions"],
-		"start_date":          payload["start_date"],
-		"end_date":            payload["end_date"],
-	})
+	if len(buildResult.CacheRows) > 0 {
+		go h.preloadFlowSessionDetails(sessionID, buildResult.CacheRows, buildResult.Graph, map[string]interface{}{
+			"source_filters":      payload["source_filters"],
+			"target_filters":      payload["target_filters"],
+			"detail_filters":      payload["detail_filters"],
+			"source_label_values": payload["source_label_values"],
+			"target_label_values": payload["target_label_values"],
+			"directions":          payload["directions"],
+			"start_date":          payload["start_date"],
+			"end_date":            payload["end_date"],
+		})
+	}
 }
 
 // ========== POST /api/flow/edge-detail/imported ==========
@@ -623,12 +636,13 @@ func (h *Handler) HandleFlowEdgeDetail(c *gin.Context) {
 	if payload.Limit <= 0 || payload.Limit > 100000 {
 		payload.Limit = 10000
 	}
+	fs.buildMu.Lock()
+	defer fs.buildMu.Unlock()
 
 	edgeMapping := buildFieldMappingFromPayload(payload.SourceColumn, payload.SourceAccountCol, payload.SourceNameCol, payload.SourceIDCol,
 		payload.TargetColumn, payload.TargetCardCol, payload.TargetNameCol, payload.TargetIDCol,
 		payload.AmountColumn, payload.TimeColumn, payload.DirectionColumn,
 		payload.SerialCol, payload.SummaryCol, payload.RemarkCol)
-	allRows, _ := h.readAndStandardize(fs, edgeMapping)
 
 	filterPayload := map[string]interface{}{
 		"source_filters":      payload.SourceFilters,
@@ -647,29 +661,39 @@ func (h *Handler) HandleFlowEdgeDetail(c *gin.Context) {
 	}
 
 	var result []map[string]interface{}
-	for _, row := range allRows {
-		if !matchStandardRow(row, filterPayload) {
-			continue
+	var totalAmount float64
+	totalRows := 0
+	if len(fs.Rows) > 0 {
+		for _, row := range fs.Rows {
+			if !matchStandardRow(row, filterPayload) {
+				continue
+			}
+			source, target := flowEndpoints(row)
+			if source != payload.Source || target != payload.Target {
+				continue
+			}
+			totalRows++
+			totalAmount += flow.FormatAmount(row.Amount)
+			if len(result) < payload.Limit {
+				result = append(result, edgeDetailRowMap(row, source, target))
+			}
 		}
-		source, target := flowEndpoints(row)
-		if source != payload.Source || target != payload.Target {
-			continue
-		}
-		result = append(result, edgeDetailRowMap(row, source, target))
+	} else {
+		result, totalAmount, totalRows = h.scanEdgeDetailRows(fs, edgeMapping, filterPayload, payload.Source, payload.Target, payload.Limit)
 	}
 
 	columns := extractEdgeDetailColumns(result, fs.Columns)
 
-	var totalAmount float64
-	for _, row := range result {
-		if v, ok := row["交易金额"]; ok {
-			if s, ok := v.(float64); ok {
-				totalAmount += s
+	if totalAmount == 0 {
+		for _, row := range result {
+			if v, ok := row["交易金额"]; ok {
+				if s, ok := v.(float64); ok {
+					totalAmount += s
+				}
 			}
 		}
 	}
 
-	totalRows := len(result)
 	returnedRows := totalRows
 	truncated := false
 	if payload.Limit > 0 && totalRows > payload.Limit {
@@ -696,6 +720,9 @@ func (h *Handler) HandleFlowEdgeDetail(c *gin.Context) {
 
 func (h *Handler) preloadFlowSessionDetails(sessionID string, rows []flow.StandardRow, graph *flow.FlowGraph, filterPayload map[string]interface{}) {
 	if graph == nil || len(graph.Edges) == 0 || len(rows) == 0 {
+		return
+	}
+	if len(rows) > maxPreloadDetailRows {
 		return
 	}
 	fs, ok := h.store.Get(sessionID)
@@ -822,6 +849,33 @@ func edgeDetailRowMap(row flow.StandardRow, source, target string) map[string]in
 	return m
 }
 
+func (h *Handler) scanEdgeDetailRows(fs *FlowSession, mapping []flow.FieldMapping, filterPayload map[string]interface{}, sourceID, targetID string, limit int) ([]map[string]interface{}, float64, int) {
+	if len(fs.FilePaths) == 0 {
+		return nil, 0, 0
+	}
+	if limit <= 0 {
+		limit = defaultEdgeDetailLimit
+	}
+	var result []map[string]interface{}
+	var totalAmount float64
+	totalRows := 0
+	h.streamStandardRows(fs, mapping, true, func(row flow.StandardRow) {
+		if !matchStandardRow(row, filterPayload) {
+			return
+		}
+		source, target := flowEndpoints(row)
+		if source != sourceID || target != targetID {
+			return
+		}
+		totalRows++
+		totalAmount += flow.FormatAmount(row.Amount)
+		if len(result) < limit {
+			result = append(result, edgeDetailRowMap(row, source, target))
+		}
+	})
+	return result, totalAmount, totalRows
+}
+
 // ========== POST /api/flow/values ==========
 
 func (h *Handler) HandleFlowValues(c *gin.Context) {
@@ -860,8 +914,14 @@ func (h *Handler) HandleFlowValues(c *gin.Context) {
 				values = append(values, val)
 			}
 		}
-		c.JSON(200, gin.H{"values": values, "session_id": payload.SessionID})
-		return
+		if searchLower != "" && len(values) > 0 {
+			c.JSON(200, gin.H{"values": values, "session_id": payload.SessionID, "cached": true})
+			return
+		}
+		if searchLower == "" && (len(values) >= payload.Limit || len(fs.FilePaths) == 0) {
+			c.JSON(200, gin.H{"values": values, "session_id": payload.SessionID, "cached": true})
+			return
+		}
 	}
 
 	if len(fs.FilePaths) > 0 {
@@ -933,23 +993,25 @@ func (h *Handler) HandleFlowDirectionCheck(c *gin.Context) {
 	var unknown []string
 
 	if len(fs.ColumnValues) > 0 {
-		if cached, ok := fs.ColumnValues[payload.Column]; ok {
+		if cached, ok := cachedColumnValues(fs.ColumnValues, payload.Column); ok {
 			for _, val := range cached {
 				recordUnknownDirectionValue(strings.TrimSpace(val), h.directionStore, seen, &unknown)
 			}
 			c.JSON(200, gin.H{
 				"unknown_values": unknown,
 				"session_id":     payload.SessionID,
+				"cached":         true,
 			})
 			return
 		}
 	}
 
-	for _, path := range fs.FilePaths {
-		_, _, _, _ = flow.ScanFileWithProgress(path, nil, func(row flow.RawRow) error {
-			recordUnknownDirectionValue(strings.TrimSpace(rawValueForColumn(row, payload.Column)), h.directionStore, seen, &unknown)
-			return nil
-		})
+	values := collectColumnValuesForColumn(fs.FilePaths, payload.Column, "", 100, maxFlowValueScanRows)
+	for _, val := range values {
+		recordUnknownDirectionValue(strings.TrimSpace(val), h.directionStore, seen, &unknown)
+	}
+	if len(values) > 0 {
+		cacheColumnValuesForColumn(h, payload.SessionID, payload.Column, values)
 	}
 
 	c.JSON(200, gin.H{
@@ -1188,6 +1250,7 @@ func (h *Handler) readAndStandardize(fs *FlowSession, mapping []flow.FieldMappin
 				return nil
 			}
 			row.Direction = h.directionStore.Normalize(row.Direction)
+			row.RawData = nil
 			allRows = append(allRows, row)
 			warnings.RowsValid++
 			return nil
@@ -1248,77 +1311,96 @@ func checkUnknownDirections(rows []flow.StandardRow, ds *flow.DirectionStore) []
 }
 
 func applyFilterPayload(rows []flow.StandardRow, payload map[string]interface{}) []flow.StandardRow {
-	filter := flow.FlowFilter{}
-	sourceFilters, _ := payload["source_filters"].([]interface{})
-	for _, item := range sourceFilters {
-		if f, ok := item.(map[string]interface{}); ok {
-			if vals, ok := f["values"].([]interface{}); ok {
-				for _, v := range vals {
-					if s, ok := v.(string); ok {
-						filter.SourceIDs = append(filter.SourceIDs, s)
-					}
-				}
-			}
+	if len(rows) == 0 {
+		return rows
+	}
+	filtered := make([]flow.StandardRow, 0, len(rows))
+	for _, row := range rows {
+		if matchFlowBuildPayload(row, payload) {
+			filtered = append(filtered, row)
 		}
 	}
-	targetFilters, _ := payload["target_filters"].([]interface{})
-	for _, item := range targetFilters {
-		if f, ok := item.(map[string]interface{}); ok {
-			if vals, ok := f["values"].([]interface{}); ok {
-				for _, v := range vals {
-					if s, ok := v.(string); ok {
-						filter.TargetIDs = append(filter.TargetIDs, s)
-					}
-				}
-			}
-		}
-	}
-	if dirs, ok := payload["directions"].([]interface{}); ok && len(dirs) == 1 {
-		filter.Direction, _ = dirs[0].(string)
-	}
-	if dirs, ok := payload["directions"].([]interface{}); ok && len(dirs) > 1 {
-		hasAll := false
-		for _, d := range dirs {
-			if s, _ := d.(string); s == "进" || s == "出" {
-				hasAll = true
-			} else {
-				hasAll = false
-				break
-			}
-		}
-		if !hasAll {
-			filter.Direction = strings.Join(toStringSlice(dirs), ",")
-		}
-	}
-	filter.StartTime, _ = payload["start_date"].(string)
-	filter.EndTime, _ = payload["end_date"].(string)
-	return flow.ApplyFilter(rows, filter)
+	return filtered
 }
 
 func matchStandardRow(row flow.StandardRow, payload map[string]interface{}) bool {
-	if dirs, ok := payload["directions"].([]interface{}); ok && len(dirs) > 0 {
-		found := false
-		for _, d := range dirs {
-			if ds, ok := d.(string); ok && ds == row.Direction {
-				found = true
-				break
-			}
-		}
-		if !found {
-			return false
+	return matchFlowBuildPayload(row, payload)
+}
+
+func applyDetailFilters(rows []flow.StandardRow, payload map[string]interface{}) []flow.StandardRow {
+	detailFilters, _ := payload["detail_filters"].([]interface{})
+	if !hasFilter(detailFilters) {
+		return rows
+	}
+	var filtered []flow.StandardRow
+	for _, row := range rows {
+		if matchDetailFilters(row, payload) {
+			filtered = append(filtered, row)
 		}
 	}
-	if startDate, ok := payload["start_date"].(string); ok && startDate != "" {
-		if row.TransactionTime == "" || row.TransactionTime < startDate {
-			return false
+	return filtered
+}
+
+func matchDetailFilters(row flow.StandardRow, payload map[string]interface{}) bool {
+	detailFilters, _ := payload["detail_filters"].([]interface{})
+	for _, item := range detailFilters {
+		f, ok := item.(map[string]interface{})
+		if !ok {
+			continue
 		}
-	}
-	if endDate, ok := payload["end_date"].(string); ok && endDate != "" {
-		if row.TransactionTime == "" || row.TransactionTime > endDate+" 23:59:59" {
+		column, _ := f["column"].(string)
+		rawColumn, _ := f["raw_column"].(string)
+		values := filterEntryValues(f)
+		if strings.TrimSpace(column) == "" && strings.TrimSpace(rawColumn) == "" {
+			continue
+		}
+		if len(values) == 0 {
+			continue
+		}
+		candidates := sideFilterCandidates(row, strings.TrimSpace(column), strings.TrimSpace(rawColumn), true)
+		if len(candidates) == 0 || !anyCandidateMatches(candidates, values) {
 			return false
 		}
 	}
 	return true
+}
+
+func standardRowValue(row flow.StandardRow, column string) string {
+	if row.RawData != nil {
+		if val := rawValueForColumn(row.RawData, column); val != "" {
+			return val
+		}
+	}
+	switch normalizeRawColumnName(column) {
+	case "交易时间":
+		return row.TransactionTime
+	case "付款方户名", "交易方户名":
+		return row.PayerName
+	case "付款方账号", "交易账号", "交易方账户", "交易方账号", "交易卡号":
+		return row.PayerAccount
+	case "付款方证件号", "交易方身份证号", "交易方证件号码":
+		return row.PayerIDNumber
+	case "收款方户名", "对手户名":
+		return row.PayeeName
+	case "收款方账号", "交易对手账卡号", "对手账卡号", "对手账号":
+		return row.PayeeAccount
+	case "收款方证件号", "对手身份证号":
+		return row.PayeeIDNumber
+	case "交易金额":
+		return strconv.FormatFloat(flow.FormatAmount(row.Amount), 'f', 2, 64)
+	case "收支方向", "收付标志":
+		return row.Direction
+	case "交易摘要", "摘要说明", "摘要":
+		return row.Summary
+	case "交易备注", "备注":
+		return row.Remark
+	case "交易流水号":
+		return row.TransactionNo
+	case "来源文件":
+		return row.SourceFile
+	default:
+		return ""
+	}
 }
 
 func flowEndpoints(row flow.StandardRow) (string, string) {
@@ -1343,15 +1425,30 @@ func flowResolveNodeID(account, idNumber, name string) string {
 	return ""
 }
 
-func previewRows(rows []flow.StandardRow, maxRows int) ([]flow.RawRow, []string) {
+func previewRows(rows []flow.StandardRow, sourceColumns []string, maxRows int) ([]flow.RawRow, []string) {
 	if len(rows) == 0 {
 		return nil, nil
 	}
-	preview, _ := flow.BuildPreview(rows, 0, maxRows)
+	if maxRows <= 0 || maxRows > len(rows) {
+		maxRows = len(rows)
+	}
+	preview := make([]flow.RawRow, 0, maxRows)
+	for i := 0; i < maxRows; i++ {
+		source, target := flowEndpoints(rows[i])
+		mapped := edgeDetailRowMap(rows[i], source, target)
+		row := make(flow.RawRow, len(mapped))
+		for key, val := range mapped {
+			row[key] = strings.TrimSpace(toString(val))
+		}
+		preview = append(preview, row)
+	}
 	cols := make([]string, 0, len(flow.StandardFields))
 	cols = append(cols, flow.StandardFields...)
 	sourceCols := make(map[string]bool)
-	if len(preview) > 0 {
+	for _, column := range sourceColumns {
+		sourceCols[column] = true
+	}
+	if len(sourceCols) == 0 && len(preview) > 0 {
 		for k := range preview[0] {
 			sourceCols[k] = true
 		}
@@ -1444,6 +1541,33 @@ func toStringSlice(items []interface{}) []string {
 		}
 	}
 	return s
+}
+
+func toString(value interface{}) string {
+	switch v := value.(type) {
+	case string:
+		return v
+	case fmt.Stringer:
+		return v.String()
+	case int:
+		return strconv.Itoa(v)
+	case int64:
+		return strconv.FormatInt(v, 10)
+	case float64:
+		return strconv.FormatFloat(v, 'f', -1, 64)
+	case float32:
+		return strconv.FormatFloat(float64(v), 'f', -1, 32)
+	case bool:
+		if v {
+			return "true"
+		}
+		return "false"
+	default:
+		if value == nil {
+			return ""
+		}
+		return fmt.Sprintf("%v", value)
+	}
 }
 
 func itoa(n int) string {

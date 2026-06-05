@@ -1039,7 +1039,22 @@ export function useFlowOperations(options: UseFlowOperationsOptions) {
 
 
 
-    setEdges((items) => items.filter((edge) => !chosen.has(edge.id)));
+    const touchedNodeIds = new Set<string>();
+    const remainingEdges = edges.filter((edge) => {
+      if (!chosen.has(edge.id)) return true;
+      touchedNodeIds.add(edge.source);
+      touchedNodeIds.add(edge.target);
+      return false;
+    });
+    const stillConnected = new Set<string>();
+    for (const edge of remainingEdges) {
+      stillConnected.add(edge.source);
+      stillConnected.add(edge.target);
+    }
+    const orphanNodeIds = new Set(Array.from(touchedNodeIds).filter((nodeId) => !stillConnected.has(nodeId)));
+    setEdges(remainingEdges);
+    setNodes((items) => items.filter((node) => !orphanNodeIds.has(node.id)));
+    setSelectedNode((node) => (node && orphanNodeIds.has(node.id) ? null : node));
 
 
 

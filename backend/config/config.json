@@ -3,5 +3,9 @@
   "debug": false,
   "data_dir": "C:\\ProgramData\\ETLFlow",
   "max_file_size": 524288000,
-  "max_edges": 600
+  "max_edges": 600,
+  "analytics": {
+    "duckdb_path": "tools/duckdb/duckdb.exe",
+    "duckdb_database": ""
+  }
 }

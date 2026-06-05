@@ -7,11 +7,17 @@ import (
 )
 
 type Config struct {
-	Port        int    `json:"port"`
-	Debug       bool   `json:"debug"`
-	DataDir     string `json:"data_dir"`
-	MaxFileSize int64  `json:"max_file_size"`
-	MaxEdges    int    `json:"max_edges"`
+	Port        int             `json:"port"`
+	Debug       bool            `json:"debug"`
+	DataDir     string          `json:"data_dir"`
+	MaxFileSize int64           `json:"max_file_size"`
+	MaxEdges    int             `json:"max_edges"`
+	Analytics   AnalyticsConfig `json:"analytics"`
+}
+
+type AnalyticsConfig struct {
+	DuckDBPath     string `json:"duckdb_path"`
+	DuckDBDatabase string `json:"duckdb_database"`
 }
 
 func DefaultConfig() *Config {
@@ -21,6 +27,10 @@ func DefaultConfig() *Config {
 		DataDir:     "data",
 		MaxFileSize: 500 * 1024 * 1024,
 		MaxEdges:    600,
+		Analytics: AnalyticsConfig{
+			DuckDBPath:     "tools/duckdb/duckdb.exe",
+			DuckDBDatabase: "",
+		},
 	}
 }
 

@@ -1,4 +1,4 @@
-import { Collapse, Table } from 'antd';
+import { Collapse, Table, Tooltip } from 'antd';
 import type { FlowEdgeRow, SubjectStat } from './flowTypes';
 
 type InsightItem = {
@@ -56,11 +56,13 @@ export function FlowAnalysisPanel(props: {
                       dataIndex: 'sourceLabel',
                       ellipsis: true,
                       render: (_, record) => (
-                        <span className="flow-route">
-                          {record.sourceLabel}
-                          <span>→</span>
-                          {record.targetLabel}
-                        </span>
+                        <Tooltip title={`${record.sourceLabel} -> ${record.targetLabel}`} placement="topLeft">
+                          <span className="flow-route">
+                            {record.sourceLabel}
+                            <span>→</span>
+                            {record.targetLabel}
+                          </span>
+                        </Tooltip>
                       ),
                     },
                     { title: '金额', dataIndex: 'amount', width: 92, align: 'right', render: (value) => formatMoney(Number(value)) },

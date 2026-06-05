@@ -155,6 +155,14 @@ Invoke-Step "Copy runtime files" {
     $ConfigDir = Join-Path $DistDir "config"
     New-Item -ItemType Directory -Path $ConfigDir -Force | Out-Null
     Copy-Item -LiteralPath (Join-Path $BackendDir "config\config.json") -Destination $ConfigDir -Force
+    $DuckDBSource = Join-Path $ToolsDir "duckdb"
+    if (Test-Path -LiteralPath (Join-Path $DuckDBSource "duckdb.exe")) {
+        $DuckDBDest = Join-Path $DistDir "tools\duckdb"
+        New-Item -ItemType Directory -Path $DuckDBDest -Force | Out-Null
+        Copy-Item -LiteralPath (Join-Path $DuckDBSource "duckdb.exe") -Destination $DuckDBDest -Force
+    } else {
+        Write-Host "DuckDB CLI not found at tools\duckdb\duckdb.exe; analysis plane will report unavailable until bundled."
+    }
     foreach ($dir in @("logs", "outputs", "rule_samples", "uploads")) {
         New-Item -ItemType Directory -Path (Join-Path (Join-Path $DistDir "data") $dir) -Force | Out-Null
     }

@@ -141,6 +141,7 @@ export function FlowCanvas(props: FlowCanvasProps) {
         selectionMode={SelectionMode.Partial}
         panOnDrag={props.subjectMultiSelect ? [1, 2] : true}
         nodesDraggable={props.nodesDraggable}
+        nodesConnectable={props.nodesDraggable}
         selectNodesOnDrag={false}
         elevateEdgesOnSelect
         onInit={props.onReactFlowInit}
@@ -158,10 +159,10 @@ export function FlowCanvas(props: FlowCanvasProps) {
       >
         <Controls showInteractive={false}>
           <ControlButton
-            title={props.nodesDraggable ? "锁定布局" : "解锁布局"}
+            title={props.nodesDraggable ? "点击锁定布局" : "点击解锁布局"}
             onClick={() => props.onNodesDraggableChange(!props.nodesDraggable)}
           >
-            {props.nodesDraggable ? <LockOutlined /> : <UnlockOutlined />}
+            {props.nodesDraggable ? <UnlockOutlined /> : <LockOutlined />}
           </ControlButton>
           <Dropdown
             trigger={["click"]}

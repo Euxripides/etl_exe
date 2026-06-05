@@ -97,3 +97,53 @@ func TestMachineMismatch(t *testing.T) {
 		t.Fatalf("ValidateActivationCodeForMachine() error = %v, want %v", err, ErrMachineMismatch)
 	}
 }
+
+func TestActivateAllowsReplacingExpiredSameMachineLicense(t *testing.T) {
+	priv := withTestPublicKey(t)
+	store := NewStore(t.TempDir())
+
+	hw := HardwareSnapshot{MachineGUIDHash: "test-hardware"}
+	store.machineIDCache = "TEST-MACHINE"
+	store.machineIDTime = time.Now()
+	store.hardwareCache = &hw
+
+	expired := &LocalLicense{
+		Product:                  "etl-flow",
+		ActivationID:             "OLD",
+		Customer:                 "Old Customer",
+		MachineID:                store.cachedMachineID(),
+		HardwareSnapshot:         hw,
+		Features:                 []string{"flow_graph"},
+		ActivatedAt:              time.Now().Add(-48 * time.Hour).Format("2006-01-02 15:04:05"),
+		ActivationCodeValidHours: 1,
+		LicenseExpiresAt:         time.Now().Add(-1 * time.Hour).Format("2006-01-02 15:04:05"),
+		LastRunAt:                time.Now().Add(-2 * time.Hour).Format("2006-01-02 15:04:05"),
+		LicenseVersion:           1,
+	}
+	if err := store.Save(expired); err != nil {
+		t.Fatalf("Save(expired) error = %v", err)
+	}
+	if status := store.Status(expired); status.Licensed {
+		t.Fatalf("Status(expired).Licensed = true, want false")
+	}
+
+	code, _, err := GenerateActivationCode("New Customer", store.cachedMachineID(), 24, "2099-12-31T23:59:59+08:00", priv)
+	if err != nil {
+		t.Fatalf("GenerateActivationCode() error = %v", err)
+	}
+	activated, err := store.Activate(code)
+	if err != nil {
+		t.Fatalf("Activate(expired replacement) error = %v", err)
+	}
+	if activated.Customer != "New Customer" {
+		t.Fatalf("activated.Customer = %q, want New Customer", activated.Customer)
+	}
+
+	duplicate, _, err := GenerateActivationCode("Duplicate Customer", store.cachedMachineID(), 24, "2099-12-31T23:59:59+08:00", priv)
+	if err != nil {
+		t.Fatalf("GenerateActivationCode(duplicate) error = %v", err)
+	}
+	if _, err := store.Activate(duplicate); err != ErrAlreadyActivated {
+		t.Fatalf("Activate(duplicate) error = %v, want %v", err, ErrAlreadyActivated)
+	}
+}

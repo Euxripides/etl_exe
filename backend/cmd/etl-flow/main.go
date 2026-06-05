@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -71,7 +72,33 @@ func main() {
 		c.Next()
 	})
 
-	app.RegisterRoutes(r, cfg, ls, lic, licErr, log)
+	r.Use(func(c *gin.Context) {
+		if !strings.HasPrefix(c.Request.URL.Path, "/api/") {
+			c.Next()
+			return
+		}
+		start := time.Now()
+		c.Next()
+		duration := time.Since(start)
+		event := log.Info()
+		if c.Writer.Status() >= 500 {
+			event = log.Error()
+		} else if c.Writer.Status() >= 400 {
+			event = log.Warn()
+		}
+		event.
+			Str("method", c.Request.Method).
+			Str("path", c.Request.URL.Path).
+			Str("query", c.Request.URL.RawQuery).
+			Int("status", c.Writer.Status()).
+			Int("bytes", c.Writer.Size()).
+			Int64("duration_ms", duration.Milliseconds()).
+			Str("client_ip", c.ClientIP()).
+			Str("errors", c.Errors.String()).
+			Msg("api_request")
+	})
+
+	app.RegisterRoutes(r, cfg, ls, lic, licErr, log, rootDir)
 
 	addr := fmt.Sprintf("127.0.0.1:%d", cfg.Port)
 	listener, err := net.Listen("tcp", addr)

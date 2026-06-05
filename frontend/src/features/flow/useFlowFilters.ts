@@ -464,10 +464,11 @@ export function useFlowFilters(importedDataset: ImportedDataset | null, fieldMap
 
 
       const config = SOURCE_FILTER_FIELDS.find((field) => field.value === filter.field);
+      const rawColumn = resolveSourceFilterRawColumn(filter.field, effectiveMapping, importedDataset?.columns ?? []);
 
 
 
-      if (config && filter.values.length) items.push({ column: config.normalizedColumn, values: filter.values });
+      if (config && rawColumn && filter.values.length) items.push({ column: config.normalizedColumn, raw_column: rawColumn, values: filter.values });
 
 
 
@@ -488,10 +489,11 @@ export function useFlowFilters(importedDataset: ImportedDataset | null, fieldMap
 
 
       const config = TARGET_FILTER_FIELDS.find((field) => field.value === filter.field);
+      const rawColumn = resolveTargetFilterRawColumn(filter.field, effectiveMapping, importedDataset?.columns ?? []);
 
 
 
-      if (config && filter.values.length) items.push({ column: config.normalizedColumn, values: filter.values });
+      if (config && rawColumn && filter.values.length) items.push({ column: config.normalizedColumn, raw_column: rawColumn, values: filter.values });
 
 
 
@@ -512,10 +514,11 @@ export function useFlowFilters(importedDataset: ImportedDataset | null, fieldMap
 
 
       const config = DETAIL_FILTER_FIELDS.find((field) => field.value === filter.field);
+      const rawColumn = resolveDetailFilterRawColumn(filter.field, effectiveMapping, importedDataset?.columns ?? []);
 
 
 
-      if (config && filter.values.length) items.push({ column: config.normalizedColumn, values: filter.values });
+      if (config && rawColumn && filter.values.length) items.push({ column: config.normalizedColumn, raw_column: rawColumn, values: filter.values });
 
 
 

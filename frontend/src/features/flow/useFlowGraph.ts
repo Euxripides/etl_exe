@@ -252,13 +252,15 @@ export function useFlowGraph(params: UseFlowGraphParams) {
 
           data: {
 
-            ...(edge.data ?? {}),
-
-            displayLabel: labelText,
-
-            parallelOffset: hasReciprocal ? reciprocalEdgeOffset() : 0,
-
-          },
+            ...(edge.data ?? {}),
+
+            displayLabel: labelText,
+
+            lineType,
+
+            parallelOffset: hasReciprocal ? reciprocalEdgeOffset() : 0,
+
+          },
 
         };
 

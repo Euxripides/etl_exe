@@ -11,9 +11,11 @@ import (
 	"sync"
 	"time"
 
+	"etl-flow/internal/analysis/duckdb"
 	"etl-flow/internal/config"
 	"etl-flow/internal/flow"
 	"etl-flow/internal/license"
+	"etl-flow/internal/storage/control"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
@@ -21,21 +23,24 @@ import (
 )
 
 type FlowSession struct {
-	ID           string              `json:"id"`
-	Files        []string            `json:"files"`
-	FilePaths    []string            `json:"file_paths,omitempty"`
-	Filename     string              `json:"filename"`
-	Columns      []string            `json:"columns"`
-	TotalRows    int                 `json:"rows"`
-	Rows         []flow.StandardRow  `json:"-"`
-	RawRows      []flow.RawRow       `json:"-"`
-	ColumnValues map[string][]string `json:"column_values,omitempty"`
-	Mapping      []flow.FieldMapping `json:"mapping,omitempty"`
-	CreatedAt    time.Time           `json:"created_at"`
-	Nodes        int                 `json:"nodes,omitempty"`
-	Edges        int                 `json:"edges,omitempty"`
-	preloadMu    sync.RWMutex
-	Preload      *FlowPreloadCache `json:"-"`
+	ID                string              `json:"id"`
+	Files             []string            `json:"files"`
+	FilePaths         []string            `json:"file_paths,omitempty"`
+	Filename          string              `json:"filename"`
+	Columns           []string            `json:"columns"`
+	TotalRows         int                 `json:"rows"`
+	Rows              []flow.StandardRow  `json:"-"`
+	RawRows           []flow.RawRow       `json:"-"`
+	ColumnValues      map[string][]string `json:"column_values,omitempty"`
+	StandardCachePath string              `json:"standard_cache_path,omitempty"`
+	StandardCacheKey  string              `json:"standard_cache_key,omitempty"`
+	Mapping           []flow.FieldMapping `json:"mapping,omitempty"`
+	CreatedAt         time.Time           `json:"created_at"`
+	Nodes             int                 `json:"nodes,omitempty"`
+	Edges             int                 `json:"edges,omitempty"`
+	buildMu           sync.Mutex          `json:"-"`
+	preloadMu         sync.RWMutex
+	Preload           *FlowPreloadCache `json:"-"`
 }
 
 type SessionStore struct {
@@ -118,11 +123,25 @@ type Handler struct {
 	mapping        *flow.MappingStore
 	store          *SessionStore
 	directionStore *flow.DirectionStore
+	controlStore   *control.Store
+	analysisEngine *duckdb.Engine
 	importProgress map[string]*ImportProgress
 	importProgMu   sync.Mutex
 }
 
-func RegisterRoutes(r *gin.Engine, cfg *config.Config, ls *license.Store, lic *license.LocalLicense, licErr error, log zerolog.Logger) {
+func RegisterRoutes(r *gin.Engine, cfg *config.Config, ls *license.Store, lic *license.LocalLicense, licErr error, log zerolog.Logger, rootDir string) {
+	controlStore, controlErr := control.Open(cfg.DataDir)
+	if controlErr != nil {
+		log.Warn().Err(controlErr).Msg("SQLite 控制面初始化失败")
+	} else {
+		log.Info().Str("path", controlStore.Path()).Msg("SQLite 控制面已初始化")
+	}
+	analysisEngine := duckdb.Open(rootDir, cfg.DataDir, cfg.Analytics)
+	if status := analysisEngine.Status(); status.Available {
+		log.Info().Str("path", status.ExePath).Str("database", status.Database).Str("version", status.Version).Msg("DuckDB 分析面已就绪")
+	} else {
+		log.Warn().Str("error", status.Error).Msg("DuckDB 分析面未就绪")
+	}
 	h := &Handler{
 		cfg:            cfg,
 		ls:             ls,
@@ -132,6 +151,8 @@ func RegisterRoutes(r *gin.Engine, cfg *config.Config, ls *license.Store, lic *l
 		mapping:        flow.NewMappingStore(filepath.Join(cfg.DataDir, "mapping_rules.json")),
 		store:          NewSessionStore(filepath.Join(cfg.DataDir, "sessions.json")),
 		directionStore: flow.NewDirectionStore(filepath.Join(cfg.DataDir, "direction_aliases.json")),
+		controlStore:   controlStore,
+		analysisEngine: analysisEngine,
 		importProgress: make(map[string]*ImportProgress),
 	}
 
@@ -155,7 +176,6 @@ func RegisterRoutes(r *gin.Engine, cfg *config.Config, ls *license.Store, lic *l
 		api.GET("/license/status", h.GetLicenseStatus)
 		api.POST("/license/activate", h.ActivateLicense)
 		api.POST("/license/import-activation", h.ImportActivationFile)
-		api.POST("/license/deactivate", h.DeactivateLicense)
 
 		api.GET("/flow/import-progress/:sessionId", h.HandleFlowImportProgress)
 
@@ -193,12 +213,24 @@ func RegisterRoutes(r *gin.Engine, cfg *config.Config, ls *license.Store, lic *l
 
 			protected.GET("/flow/history", h.HandleFlowHistoryList)
 			protected.GET("/flow/history/:jobId", h.HandleFlowHistoryJob)
+			protected.POST("/license/deactivate", h.DeactivateLicense)
 		}
 	}
 }
 
 func (h *Handler) Health(c *gin.Context) {
-	c.JSON(http.StatusOK, gin.H{"status": "ok"})
+	resp := gin.H{"status": "ok"}
+	if h.controlStore != nil {
+		resp["control_plane"] = h.controlStore.Status()
+	} else {
+		resp["control_plane"] = control.Status{OK: false, Error: "control store not initialized"}
+	}
+	if h.analysisEngine != nil {
+		resp["analysis_plane"] = h.analysisEngine.Status()
+	} else {
+		resp["analysis_plane"] = duckdb.Status{Available: false, Mode: "duckdb-cli", Error: "analysis engine not initialized"}
+	}
+	c.JSON(http.StatusOK, resp)
 }
 
 func (h *Handler) GetLicenseStatus(c *gin.Context) {
@@ -291,6 +323,13 @@ func (h *Handler) ImportActivationFile(c *gin.Context) {
 }
 
 func (h *Handler) DeactivateLicense(c *gin.Context) {
+	var req struct {
+		Confirm string `json:"confirm"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil || req.Confirm != "deactivate" {
+		c.JSON(http.StatusBadRequest, gin.H{"ok": false, "detail": "请提交确认参数"})
+		return
+	}
 	if err := h.ls.Delete(); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"ok": false, "detail": "删除授权文件失败: " + err.Error()})
 		return
@@ -466,6 +505,33 @@ func (h *Handler) ConfirmMapping(c *gin.Context) {
 		return
 	}
 
+	if len(session.Rows) == 0 && len(session.FilePaths) > 0 && (session.TotalRows == 0 || session.TotalRows > maxSessionRowsInMemory) {
+		payload := map[string]interface{}{"max_edges": float64(h.cfg.MaxEdges)}
+		buildResult, warnings := h.buildFlowFromSession(session, req.Mapping, payload)
+		if warnings != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"detail": "数据格式不标准"})
+			return
+		}
+		session.Rows = buildResult.CacheRows
+		session.Mapping = req.Mapping
+		session.Nodes = len(buildResult.Graph.Nodes)
+		session.Edges = len(buildResult.Graph.Edges)
+		if session.TotalRows == 0 {
+			session.TotalRows = buildResult.Rows
+		}
+		h.store.Set(session.ID, session)
+		c.JSON(http.StatusOK, &flow.ImportResult{
+			SessionID:   session.ID,
+			TotalRows:   maxInt(session.TotalRows, buildResult.Rows),
+			SuccessRows: buildResult.Rows,
+			FailedRows:  0,
+			Columns:     session.Columns,
+			Preview:     buildResult.Preview,
+			FlowGraph:   buildResult.Graph,
+		})
+		return
+	}
+
 	var rows []flow.RawRow
 	if len(session.FilePaths) > 0 {
 		var err error
@@ -562,6 +628,18 @@ func (h *Handler) BuildGraph(c *gin.Context) {
 		maxEdges = req.MaxEdges
 	}
 
+	if len(session.Rows) == 0 && len(session.FilePaths) > 0 {
+		payload := map[string]interface{}{"max_edges": float64(maxEdges)}
+		buildResult, warnings := h.buildFlowFromSession(session, session.Mapping, payload)
+		if warnings != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"detail": "数据格式不标准"})
+			return
+		}
+		graph := buildResult.Graph
+		c.JSON(http.StatusOK, graph)
+		return
+	}
+
 	graph := flow.BuildFlowGraph(session.Rows, maxEdges)
 	c.JSON(http.StatusOK, graph)
 }
@@ -582,6 +660,18 @@ func (h *Handler) FilterGraph(c *gin.Context) {
 		return
 	}
 
+	if len(session.Rows) == 0 && len(session.FilePaths) > 0 {
+		payload := legacyPayloadFromFilter(req.Filter)
+		payload["max_edges"] = float64(h.cfg.MaxEdges)
+		buildResult, warnings := h.buildFlowFromSession(session, session.Mapping, payload)
+		if warnings != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"detail": "数据格式不标准"})
+			return
+		}
+		c.JSON(http.StatusOK, buildResult.Graph)
+		return
+	}
+
 	filtered := flow.ApplyFilter(session.Rows, req.Filter)
 	graph := flow.BuildFlowGraph(filtered, h.cfg.MaxEdges)
 	c.JSON(http.StatusOK, graph)
@@ -596,7 +686,13 @@ func (h *Handler) ExportCSV(c *gin.Context) {
 	}
 
 	exportPath := filepath.Join(h.cfg.DataDir, "exports", sessionID+"_export.csv")
-	if err := flow.ExportToCSV(session.Rows, exportPath); err != nil {
+	var err error
+	if len(session.Rows) == 0 && len(session.FilePaths) > 0 {
+		err = h.exportSessionRowsCSV(session, session.Mapping, exportPath)
+	} else {
+		err = flow.ExportToCSV(session.Rows, exportPath)
+	}
+	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"detail": err.Error()})
 		return
 	}
@@ -612,7 +708,17 @@ func (h *Handler) ExportGraphCSV(c *gin.Context) {
 		return
 	}
 
-	graph := flow.BuildFlowGraph(session.Rows, h.cfg.MaxEdges)
+	var graph *flow.FlowGraph
+	if len(session.Rows) == 0 && len(session.FilePaths) > 0 {
+		buildResult, warnings := h.buildFlowFromSession(session, session.Mapping, map[string]interface{}{"max_edges": float64(h.cfg.MaxEdges)})
+		if warnings != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"detail": "数据格式不标准"})
+			return
+		}
+		graph = buildResult.Graph
+	} else {
+		graph = flow.BuildFlowGraph(session.Rows, h.cfg.MaxEdges)
+	}
 	exportPath := filepath.Join(h.cfg.DataDir, "exports", sessionID+"_graph.csv")
 	if err := flow.ExportFlowGraphToCSV(graph, exportPath); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"detail": err.Error()})
@@ -630,7 +736,17 @@ func (h *Handler) GetSummary(c *gin.Context) {
 		return
 	}
 
-	summary := flow.BuildSummary(session.Rows)
+	var summary flow.Summary
+	if len(session.Rows) == 0 && len(session.FilePaths) > 0 {
+		buildResult, warnings := h.buildFlowFromSession(session, session.Mapping, nil)
+		if warnings != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"detail": "数据格式不标准"})
+			return
+		}
+		summary = buildResult.Summary
+	} else {
+		summary = flow.BuildSummary(session.Rows)
+	}
 	c.JSON(http.StatusOK, summary)
 }
 
@@ -645,7 +761,7 @@ func (h *Handler) SearchSubject(c *gin.Context) {
 	}
 
 	subjectSet := make(map[string]bool)
-	for _, row := range session.Rows {
+	collect := func(row flow.StandardRow) {
 		if q == "" || strings.Contains(row.PayerName, q) || strings.Contains(row.PayerAccount, q) {
 			if row.PayerName != "" {
 				subjectSet[row.PayerName] = true
@@ -661,6 +777,13 @@ func (h *Handler) SearchSubject(c *gin.Context) {
 			if row.PayeeAccount != "" {
 				subjectSet[row.PayeeAccount] = true
 			}
+		}
+	}
+	if len(session.Rows) == 0 && len(session.FilePaths) > 0 {
+		h.streamStandardRows(session, session.Mapping, false, collect)
+	} else {
+		for _, row := range session.Rows {
+			collect(row)
 		}
 	}
 

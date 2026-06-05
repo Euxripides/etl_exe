@@ -1,0 +1,315 @@
+{
+  "session": {
+    "id": "2026-06-05T13-49-36-041Z",
+    "started_at": "2026-06-05T13:49:36.041Z",
+    "log_file": "E:\\codex\\etl_exe\\dist\\data\\logs\\app.log"
+  },
+  "finished_at": "2026-06-05T14:13:11.587Z",
+  "total_requests": 120,
+  "error_requests": 0,
+  "api_summary": [
+    {
+      "api": "POST /api/flow/build",
+      "count": 2,
+      "ok": 2,
+      "errors": 0,
+      "avg_ms": 136988,
+      "p95_ms": 262547,
+      "max_ms": 262547,
+      "last_status": 200
+    },
+    {
+      "api": "POST /api/flow/values",
+      "count": 14,
+      "ok": 14,
+      "errors": 0,
+      "avg_ms": 5046,
+      "p95_ms": 44683,
+      "max_ms": 44683,
+      "last_status": 200
+    },
+    {
+      "api": "POST /api/flow/edge-detail/imported",
+      "count": 26,
+      "ok": 26,
+      "errors": 0,
+      "avg_ms": 5483,
+      "p95_ms": 11494,
+      "max_ms": 13310,
+      "last_status": 200
+    },
+    {
+      "api": "POST /api/flow/import",
+      "count": 1,
+      "ok": 1,
+      "errors": 0,
+      "avg_ms": 602,
+      "p95_ms": 602,
+      "max_ms": 602,
+      "last_status": 200
+    },
+    {
+      "api": "GET /api/flow/import-progress/233398c4-b0b",
+      "count": 73,
+      "ok": 73,
+      "errors": 0,
+      "avg_ms": 0,
+      "p95_ms": 0,
+      "max_ms": 1,
+      "last_status": 200
+    },
+    {
+      "api": "GET /api/health",
+      "count": 2,
+      "ok": 2,
+      "errors": 0,
+      "avg_ms": 0,
+      "p95_ms": 0,
+      "max_ms": 0,
+      "last_status": 200
+    },
+    {
+      "api": "GET /api/license/status",
+      "count": 1,
+      "ok": 1,
+      "errors": 0,
+      "avg_ms": 0,
+      "p95_ms": 0,
+      "max_ms": 0,
+      "last_status": 200
+    },
+    {
+      "api": "GET /api/flow/history",
+      "count": 1,
+      "ok": 1,
+      "errors": 0,
+      "avg_ms": 0,
+      "p95_ms": 0,
+      "max_ms": 0,
+      "last_status": 200
+    }
+  ],
+  "slow_requests": [
+    {
+      "time": "2026-06-05 21:57:22",
+      "method": "POST",
+      "path": "/api/flow/build",
+      "query": "",
+      "status": 200,
+      "bytes": 348997,
+      "duration_ms": 262547,
+      "errors": "",
+      "level": "info"
+    },
+    {
+      "time": "2026-06-05 21:51:45",
+      "method": "POST",
+      "path": "/api/flow/values",
+      "query": "",
+      "status": 200,
+      "bytes": 10382,
+      "duration_ms": 44683,
+      "errors": "",
+      "level": "info"
+    },
+    {
+      "time": "2026-06-05 21:51:26",
+      "method": "POST",
+      "path": "/api/flow/values",
+      "query": "",
+      "status": 200,
+      "bytes": 43,
+      "duration_ms": 25962,
+      "errors": "",
+      "level": "info"
+    },
+    {
+      "time": "2026-06-05 21:58:32",
+      "method": "POST",
+      "path": "/api/flow/edge-detail/imported",
+      "query": "",
+      "status": 200,
+      "bytes": 14339,
+      "duration_ms": 13310,
+      "errors": "",
+      "level": "info"
+    },
+    {
+      "time": "2026-06-05 21:58:25",
+      "method": "POST",
+      "path": "/api/flow/edge-detail/imported",
+      "query": "",
+      "status": 200,
+      "bytes": 2811,
+      "duration_ms": 11494,
+      "errors": "",
+      "level": "info"
+    },
+    {
+      "time": "2026-06-05 22:07:28",
+      "method": "POST",
+      "path": "/api/flow/build",
+      "query": "",
+      "status": 200,
+      "bytes": 146048,
+      "duration_ms": 11428,
+      "errors": "",
+      "level": "info"
+    },
+    {
+      "time": "2026-06-05 21:58:11",
+      "method": "POST",
+      "path": "/api/flow/edge-detail/imported",
+      "query": "",
+      "status": 200,
+      "bytes": 10845,
+      "duration_ms": 9680,
+      "errors": "",
+      "level": "info"
+    },
+    {
+      "time": "2026-06-05 21:58:18",
+      "method": "POST",
+      "path": "/api/flow/edge-detail/imported",
+      "query": "",
+      "status": 200,
+      "bytes": 4758,
+      "duration_ms": 6969,
+      "errors": "",
+      "level": "info"
+    },
+    {
+      "time": "2026-06-05 21:58:45",
+      "method": "POST",
+      "path": "/api/flow/edge-detail/imported",
+      "query": "",
+      "status": 200,
+      "bytes": 1166,
+      "duration_ms": 6823,
+      "errors": "",
+      "level": "info"
+    },
+    {
+      "time": "2026-06-05 21:59:00",
+      "method": "POST",
+      "path": "/api/flow/edge-detail/imported",
+      "query": "",
+      "status": 200,
+      "bytes": 1569,
+      "duration_ms": 6802,
+      "errors": "",
+      "level": "info"
+    },
+    {
+      "time": "2026-06-05 21:57:43",
+      "method": "POST",
+      "path": "/api/flow/edge-detail/imported",
+      "query": "",
+      "status": 200,
+      "bytes": 244186,
+      "duration_ms": 6752,
+      "errors": "",
+      "level": "info"
+    },
+    {
+      "time": "2026-06-05 21:58:38",
+      "method": "POST",
+      "path": "/api/flow/edge-detail/imported",
+      "query": "",
+      "status": 200,
+      "bytes": 3631,
+      "duration_ms": 6749,
+      "errors": "",
+      "level": "info"
+    },
+    {
+      "time": "2026-06-05 21:58:53",
+      "method": "POST",
+      "path": "/api/flow/edge-detail/imported",
+      "query": "",
+      "status": 200,
+      "bytes": 17228,
+      "duration_ms": 6665,
+      "errors": "",
+      "level": "info"
+    },
+    {
+      "time": "2026-06-05 21:58:02",
+      "method": "POST",
+      "path": "/api/flow/edge-detail/imported",
+      "query": "",
+      "status": 200,
+      "bytes": 164962,
+      "duration_ms": 6573,
+      "errors": "",
+      "level": "info"
+    },
+    {
+      "time": "2026-06-05 21:59:06",
+      "method": "POST",
+      "path": "/api/flow/edge-detail/imported",
+      "query": "",
+      "status": 200,
+      "bytes": 760,
+      "duration_ms": 6432,
+      "errors": "",
+      "level": "info"
+    },
+    {
+      "time": "2026-06-05 21:57:49",
+      "method": "POST",
+      "path": "/api/flow/edge-detail/imported",
+      "query": "",
+      "status": 200,
+      "bytes": 23662,
+      "duration_ms": 5948,
+      "errors": "",
+      "level": "info"
+    },
+    {
+      "time": "2026-06-05 21:57:55",
+      "method": "POST",
+      "path": "/api/flow/edge-detail/imported",
+      "query": "",
+      "status": 200,
+      "bytes": 43616,
+      "duration_ms": 5794,
+      "errors": "",
+      "level": "info"
+    },
+    {
+      "time": "2026-06-05 22:08:12",
+      "method": "POST",
+      "path": "/api/flow/edge-detail/imported",
+      "query": "",
+      "status": 200,
+      "bytes": 17228,
+      "duration_ms": 4756,
+      "errors": "",
+      "level": "info"
+    },
+    {
+      "time": "2026-06-05 22:07:51",
+      "method": "POST",
+      "path": "/api/flow/edge-detail/imported",
+      "query": "",
+      "status": 200,
+      "bytes": 10845,
+      "duration_ms": 3227,
+      "errors": "",
+      "level": "info"
+    },
+    {
+      "time": "2026-06-05 22:07:58",
+      "method": "POST",
+      "path": "/api/flow/edge-detail/imported",
+      "query": "",
+      "status": 200,
+      "bytes": 91435,
+      "duration_ms": 3215,
+      "errors": "",
+      "level": "info"
+    }
+  ],
+  "errors": []
+}

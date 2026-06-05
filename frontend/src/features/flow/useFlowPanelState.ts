@@ -170,7 +170,7 @@ export function useFlowPanelState(props: UseFlowPanelStateProps) {
   useEffect(() => {
     const preloadEdges = props.edges
       .filter((edge) => (edge.data?.detailContext as GraphDetailContext | undefined)?.kind === "imported")
-      .slice(0, 12);
+      .slice(0, 4);
     if (!preloadEdges.length) return;
     let cancelled = false;
     const timer = window.setTimeout(() => {
@@ -216,6 +216,19 @@ export function useFlowPanelState(props: UseFlowPanelStateProps) {
         .filter((edge): edge is Edge => Boolean(edge)),
     [props.edges, selectedEdgeIds],
   );
+
+  function focusSubjectIds(ids: string[]) {
+    const availableIds = ids.filter((id) => props.nodes.some((node) => node.id === id));
+    setSubjectIds(availableIds);
+    if (!reactFlowInstance || !availableIds.length) return;
+    window.requestAnimationFrame(() => {
+      reactFlowInstance.fitView({
+        nodes: availableIds.map((id) => ({ id })),
+        padding: 0.35,
+        duration: 450,
+      });
+    });
+  }
   const totalEdges = Number(props.meta.total_edges ?? props.edges.length);
   const totalNodes = Number(props.meta.total_nodes ?? props.nodes.length);
   const isTruncated = Boolean(props.meta.truncated);
@@ -463,6 +476,7 @@ export function useFlowPanelState(props: UseFlowPanelStateProps) {
     // state
     subjectIds,
     setSubjectIds,
+    focusSubjectIds,
     edgeLabelMode,
     setEdgeLabelMode,
     timeWindow,

@@ -21,7 +21,10 @@ Thumbs.db
 
 # Build artifacts
 dist/
-tools/
+tools/*
+!tools/duckdb/
+tools/duckdb/*
+!tools/duckdb/README.md
 secrets/
 *.act
 *.priv

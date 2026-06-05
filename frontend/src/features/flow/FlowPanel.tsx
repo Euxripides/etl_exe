@@ -188,7 +188,7 @@ export function FlowPanel(props: {
 
     subjectIds,
 
-    setSubjectIds,
+    focusSubjectIds,
 
     edgeLabelMode,
 
@@ -439,7 +439,7 @@ export function FlowPanel(props: {
         onNodesChange={props.onNodesChange}
         onEdgesChange={props.onEdgesChange}
         onConnect={props.onConnect}
-        onNodeClick={props.onNodeClick}
+        onNodeClick={handleNodeClick}
         onAddNode={props.onAddNode}
         visibleGraph={visibleGraph}
         selectedEdges={selectedEdges}
@@ -544,7 +544,7 @@ export function FlowPanel(props: {
         onTargetLabelValuesChange={setTargetLabelValues}
         subjectIds={subjectIds}
         subjectOptions={subjectOptions}
-        onSubjectIdsChange={setSubjectIds}
+        onSubjectIdsChange={focusSubjectIds}
         minAmount={minAmount}
         maxAmount={maxAmount}
         onMinAmountChange={setMinAmount}

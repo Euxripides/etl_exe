@@ -108,7 +108,10 @@ export function requiredFlowMappingMissing(mapping: FlowFieldMapping) {
 }
 
 export function pickColumn(columns: string[], keywords: string[]) {
-  return columns.find((column) => keywords.some((keyword) => normalizeColumn(column).toLowerCase().includes(keyword.toLowerCase())));
+  const normalizedKeywords = keywords.map((keyword) => normalizeColumn(keyword).toLowerCase()).filter(Boolean);
+  const exact = columns.find((column) => normalizedKeywords.includes(normalizeColumn(column).toLowerCase()));
+  if (exact) return exact;
+  return columns.find((column) => normalizedKeywords.some((keyword) => normalizeColumn(column).toLowerCase().includes(keyword)));
 }
 
 type BackendSavedFieldMapping = {

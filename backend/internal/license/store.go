@@ -16,11 +16,11 @@ const LicenseFileName = "license.dat"
 const machineIDCacheDuration = 10 * time.Minute
 
 type Store struct {
-	Dir              string
-	mu               sync.RWMutex
-	machineIDCache   string
-	machineIDTime    time.Time
-	hardwareCache    *HardwareSnapshot
+	Dir            string
+	mu             sync.RWMutex
+	machineIDCache string
+	machineIDTime  time.Time
+	hardwareCache  *HardwareSnapshot
 }
 
 func NewStore(dir string) *Store {
@@ -241,7 +241,9 @@ func (s *Store) Activate(code *ActivationCode) (*LocalLicense, error) {
 	if existing != nil {
 		currentMachineID := s.cachedMachineID()
 		if existing.MachineID == "" || strings.EqualFold(existing.MachineID, currentMachineID) {
-			return nil, ErrAlreadyActivated
+			if s.Status(existing).Licensed {
+				return nil, ErrAlreadyActivated
+			}
 		}
 	}
 
@@ -250,7 +252,7 @@ func (s *Store) Activate(code *ActivationCode) (*LocalLicense, error) {
 	}
 
 	machineID := s.cachedMachineID()
-	hw := CollectHardwareInfo()
+	hw := s.cachedHardware()
 
 	activatedAt := time.Now()
 

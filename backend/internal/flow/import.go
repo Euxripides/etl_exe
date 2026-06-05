@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"unicode/utf8"
 
 	"github.com/xuri/excelize/v2"
@@ -26,6 +27,8 @@ type FileReader interface {
 type RowHandler func(RawRow) error
 
 var ErrStopScan = errors.New("stop scan")
+
+var excelOpenMu sync.Mutex
 
 type FileInspectResult struct {
 	Headers   []string
@@ -203,11 +206,11 @@ func isHeaderRow(row []string, headers []string) bool {
 		if i >= len(headers) {
 			break
 		}
-		if strings.TrimSpace(val) == headers[i] {
+		if strings.EqualFold(strings.TrimSpace(val), strings.TrimSpace(headers[i])) {
 			matchCount++
 		}
 	}
-	return matchCount > 0 && matchCount*2 >= len(headers)
+	return matchCount >= 3 || (matchCount > 0 && matchCount*2 >= len(headers))
 }
 
 func (r *ExcelFileReader) ReadAll() ([]RawRow, []error) {
@@ -244,6 +247,9 @@ func EstimateFileRows(path string) int {
 }
 
 func estimateExcelDataRows(path string) int {
+	excelOpenMu.Lock()
+	defer excelOpenMu.Unlock()
+
 	f, err := excelize.OpenFile(path)
 	if err != nil {
 		return 0
@@ -265,7 +271,47 @@ func estimateExcelDataRowsFromFile(f *excelize.File) int {
 	return total
 }
 
+func estimateExcelDataRowsFromFileWithHeaders(f *excelize.File, headers []string) int {
+	total := 0
+	for idx, sheet := range f.GetSheetList() {
+		ref, err := f.GetSheetDimension(sheet)
+		if err != nil {
+			continue
+		}
+		rows := estimateRowsFromDimension(ref)
+		if rows <= 0 {
+			continue
+		}
+		hasHeader := idx == 0
+		if idx > 0 && len(headers) > 0 {
+			if iter, err := f.Rows(sheet); err == nil {
+				if iter.Next() {
+					if rowData, err := iter.Columns(); err == nil {
+						hasHeader = isHeaderRow(rowData, headers)
+					}
+				}
+				iter.Close()
+			}
+		}
+		if hasHeader {
+			rows--
+		}
+		if rows > 0 {
+			total += rows
+		}
+	}
+	return total
+}
+
 func estimateDataRowsFromDimension(ref string) int {
+	rows := estimateRowsFromDimension(ref)
+	if rows <= 1 {
+		return 0
+	}
+	return rows - 1
+}
+
+func estimateRowsFromDimension(ref string) int {
 	ref = strings.TrimSpace(ref)
 	if ref == "" {
 		return 0
@@ -274,16 +320,19 @@ func estimateDataRowsFromDimension(ref string) int {
 		ref = ref[idx+1:]
 	}
 	_, row, err := excelize.SplitCellName(ref)
-	if err != nil || row <= 1 {
+	if err != nil || row <= 0 {
 		return 0
 	}
-	return row - 1
+	return row
 }
 
 func scanExcelFile(path string, progress ProgressFn, rowFn RowHandler) ([]string, int, []error, error) {
 	if progress != nil {
 		progress(0)
 	}
+
+	excelOpenMu.Lock()
+	defer excelOpenMu.Unlock()
 
 	f, err := excelize.OpenFile(path)
 	if err != nil {
@@ -483,6 +532,9 @@ func inspectExcelFile(path string, sampleLimit int) (*FileInspectResult, error) 
 		sampleLimit = 0
 	}
 
+	excelOpenMu.Lock()
+	defer excelOpenMu.Unlock()
+
 	f, err := excelize.OpenFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("鎵撳紑Excel澶辫触: %w", err)
@@ -542,7 +594,7 @@ func inspectExcelFile(path string, sampleLimit int) (*FileInspectResult, error) 
 		iter.Close()
 	}
 
-	totalRows := estimateExcelDataRowsFromFile(f)
+	totalRows := estimateExcelDataRowsFromFileWithHeaders(f, headers)
 	if totalRows < len(sample) {
 		totalRows = len(sample)
 	}

@@ -82,7 +82,7 @@ export function getEdgeCount(edge: Edge) {
 
 export function getEdgeTime(edge: Edge, field: 'first' | 'last') {
   const value = field === 'first' ? edge.data?.first_time : edge.data?.last_time;
-  const time = value ? new Date(String(value)).getTime() : 0;
+  const time = value ? parseLocalDateTime(String(value)) : 0;
   return Number.isFinite(time) ? time : 0;
 }
 
@@ -92,4 +92,21 @@ export function getTimeCutoff(latestTime: number, window: TimeWindow) {
 }
 function formatMoney(value: number) {
   return Number(value || 0).toLocaleString('zh-CN', { maximumFractionDigits: 0 });
+}
+
+function parseLocalDateTime(value: string) {
+  const trimmed = value.trim();
+  const match = trimmed.match(/^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{2}):(\d{2})(?::(\d{2}))?)?/);
+  if (match) {
+    const [, y, m, d, hh = '0', mm = '0', ss = '0'] = match;
+    return new Date(
+      Number(y),
+      Number(m) - 1,
+      Number(d),
+      Number(hh),
+      Number(mm),
+      Number(ss),
+    ).getTime();
+  }
+  return new Date(trimmed).getTime();
 }

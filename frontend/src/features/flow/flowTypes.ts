@@ -75,13 +75,13 @@ export type NodeConnectionFormValues = {
 export type FlowFieldMapping = Partial<Record<keyof typeof FLOW_TEMPLATE_MAPPING, string>>;
 export type SourceFilterField = typeof SOURCE_FILTER_FIELDS[number]['value'];
 export type SourceFilterState = { field: SourceFilterField; values: string[] };
-export type SourceFilterPayload = { column: string; values: string[] };
+export type SourceFilterPayload = { column: string; raw_column?: string; values: string[] };
 export type TargetFilterField = typeof TARGET_FILTER_FIELDS[number]['value'];
 export type TargetFilterState = { field: TargetFilterField; values: string[] };
-export type TargetFilterPayload = { column: string; values: string[] };
+export type TargetFilterPayload = { column: string; raw_column?: string; values: string[] };
 export type DetailFilterField = typeof DETAIL_FILTER_FIELDS[number]['value'];
 export type DetailFilterState = { field: DetailFilterField; values: string[] };
-export type DetailFilterPayload = { column: string; values: string[] };
+export type DetailFilterPayload = { column: string; raw_column?: string; values: string[] };
 
 export type GraphDetailContext = {
   kind: 'cleaned' | 'imported' | 'none';

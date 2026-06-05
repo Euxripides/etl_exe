@@ -1,0 +1,329 @@
+{
+  "started_at": "2026-06-05T08:22:41.840Z",
+  "finished_at": "2026-06-05T08:28:54.614Z",
+  "base_url": "http://127.0.0.1:15978",
+  "data_file": "D:\\app\\桌面\\交易明细信息.xlsx",
+  "session_id": "d5470fc9-d51",
+  "cases": [
+    {
+      "id": "BOOT-001",
+      "title": "健康检查",
+      "status": "PASS",
+      "duration_ms": 26,
+      "evidence": {
+        "status": "ok"
+      },
+      "issue": ""
+    },
+    {
+      "id": "AUTH-001",
+      "title": "授权状态可用",
+      "status": "PASS",
+      "duration_ms": 2,
+      "evidence": {
+        "licensed": true,
+        "customer": "验收测试",
+        "expires": "2036-06-02 01:34:08",
+        "features": [
+          "flow_graph"
+        ]
+      },
+      "issue": ""
+    },
+    {
+      "id": "DATA-001",
+      "title": "测试数据文件可读",
+      "status": "PASS",
+      "duration_ms": 0,
+      "evidence": {
+        "file": "D:\\app\\桌面\\交易明细信息.xlsx",
+        "bytes": 188879935
+      },
+      "issue": ""
+    },
+    {
+      "id": "IMPORT-001",
+      "title": "本地路径导入真实 Excel",
+      "status": "PASS",
+      "duration_ms": 22868,
+      "evidence": {
+        "session_id": "d5470fc9-d51",
+        "rows": 1763740,
+        "columns": [
+          "交易卡号",
+          "交易账号",
+          "交易方户名",
+          "交易方证件号码",
+          "交易方开户行",
+          "账户性质",
+          "交易时间",
+          "交易金额",
+          "交易余额",
+          "收付标志",
+          "交易对手账卡号",
+          "对手账户性质",
+          "现金标志",
+          "对手户名",
+          "对手身份证号",
+          "对手开户银行",
+          "摘要说明",
+          "交易币种",
+          "交易网点名称",
+          "交易发生地",
+          "交易是否成功",
+          "传票号",
+          "IP地址",
+          "MAC地址",
+          "对手交易余额",
+          "交易流水号",
+          "日志号",
+          "凭证种类",
+          "凭证号",
+          "交易柜员号",
+          "备注",
+          "查询反馈结果原因",
+          "ly_path"
+        ],
+        "sample_count": 20,
+        "progress_rows_total": 1763740,
+        "progress_rows_parsed": 1763740
+      },
+      "issue": ""
+    },
+    {
+      "id": "MAP-001",
+      "title": "字段自动识别覆盖必填项",
+      "status": "PASS",
+      "duration_ms": 2,
+      "evidence": {
+        "source_name_column": "交易方户名",
+        "source_account_column": "交易卡号",
+        "source_id_column": "交易方证件号码",
+        "target_name_column": "对手户名",
+        "target_card_column": "交易对手账卡号",
+        "target_id_column": "对手身份证号",
+        "amount_column": "交易金额",
+        "time_column": "交易时间",
+        "direction_column": "收付标志",
+        "serial_column": "交易流水号",
+        "summary_column": "摘要说明",
+        "remark_column": "备注",
+        "source_column": "交易方户名",
+        "target_column": "对手户名"
+      },
+      "issue": ""
+    },
+    {
+      "id": "MAP-002",
+      "title": "保存资金流字段映射规则",
+      "status": "PASS",
+      "duration_ms": 4,
+      "evidence": {
+        "signature": "9aa41974c12121f1a4c699b239528e17bb01b390",
+        "status": "ok"
+      },
+      "issue": ""
+    },
+    {
+      "id": "VALUES-001",
+      "title": "加载交易方筛选值",
+      "status": "PASS",
+      "duration_ms": 1,
+      "evidence": {
+        "column": "交易方户名",
+        "count": 1,
+        "first_values": [
+          "山东金晟大汽车销售服务有限公司"
+        ]
+      },
+      "issue": ""
+    },
+    {
+      "id": "VALUES-002",
+      "title": "加载交易对手筛选值并搜索",
+      "status": "PASS",
+      "duration_ms": 1,
+      "evidence": {
+        "column": "对手户名",
+        "search": "傅洁",
+        "count": 1,
+        "first_values": [
+          "傅洁"
+        ]
+      },
+      "issue": ""
+    },
+    {
+      "id": "DIR-001",
+      "title": "收付方向检查和规则补充",
+      "status": "PASS",
+      "duration_ms": 1,
+      "evidence": {
+        "column": "收付标志",
+        "unknown_values": []
+      },
+      "issue": ""
+    },
+    {
+      "id": "BUILD-001",
+      "title": "生成完整资金流图",
+      "status": "PASS",
+      "duration_ms": 255356,
+      "evidence": {
+        "rows": 1763740,
+        "nodes": 573,
+        "edges": 600,
+        "summary": {
+          "total_rows": 1763740,
+          "total_amount": 29982493480.48769,
+          "in_count": 504620,
+          "in_amount": 14993688543.059626,
+          "out_count": 1259120,
+          "out_amount": 14988804937.40634,
+          "start_time": "2004-10-05 00:00:00",
+          "end_time": "2024-06-07 23:56:13"
+        },
+        "first_edge": {
+          "id": "edge-0701210000004718-990115621801410000030",
+          "source": "0701210000004718",
+          "target": "990115621801410000030",
+          "amount": 742085291.659997,
+          "tx_count": 25803,
+          "label": "742085291.66 (25803笔)",
+          "avg_amount": 28759.65165523377,
+          "max_amount": 1829500,
+          "first_time": "2024-01-04 12:17:00",
+          "last_time": "2024-05-12 14:55:00"
+        }
+      },
+      "issue": ""
+    },
+    {
+      "id": "FILTER-001",
+      "title": "方向筛选: 只看进账",
+      "status": "PASS",
+      "duration_ms": 6542,
+      "evidence": {
+        "rows": 504620,
+        "nodes": 676,
+        "edges": 600,
+        "summary": {
+          "total_rows": 504620,
+          "total_amount": 14993688543.059626,
+          "in_count": 504620,
+          "in_amount": 14993688543.059626,
+          "out_count": 0,
+          "out_amount": 0,
+          "start_time": "2004-10-07 00:00:00",
+          "end_time": "2024-06-07 23:51:33"
+        }
+      },
+      "issue": ""
+    },
+    {
+      "id": "FILTER-002",
+      "title": "时间筛选",
+      "status": "PASS",
+      "duration_ms": 2583,
+      "evidence": {
+        "startDate": "2004-10-05",
+        "rows": 2,
+        "nodes": 3,
+        "edges": 2
+      },
+      "issue": ""
+    },
+    {
+      "id": "FILTER-003",
+      "title": "交易方字段筛选",
+      "status": "PASS",
+      "duration_ms": 11241,
+      "evidence": {
+        "source": "--",
+        "rows": 0,
+        "nodes": 0,
+        "edges": 0
+      },
+      "issue": ""
+    },
+    {
+      "id": "FILTER-004",
+      "title": "摘要/备注明细筛选有效性",
+      "status": "PASS",
+      "duration_ms": 3345,
+      "evidence": {
+        "warn": "",
+        "column": "摘要说明",
+        "value": "转取",
+        "all_rows": 1763740,
+        "filtered_rows": 4194
+      },
+      "issue": ""
+    },
+    {
+      "id": "EDGE-001",
+      "title": "边详情钻取",
+      "status": "PASS",
+      "duration_ms": 5577,
+      "evidence": {
+        "source": "0701210000004718",
+        "target": "990115621801410000030",
+        "edge_amount": 742085291.659997,
+        "edge_count": 25803,
+        "detail_rows": 25803,
+        "returned_rows": 10000,
+        "detail_amount": 742085291.659997,
+        "truncated": true
+      },
+      "issue": ""
+    },
+    {
+      "id": "HISTORY-001",
+      "title": "历史列表和历史载入",
+      "status": "PASS",
+      "duration_ms": 6,
+      "evidence": {
+        "count": 21,
+        "selected": "d5470fc9-d51",
+        "has_file_paths": true,
+        "file_paths": [
+          "D:\\app\\桌面\\交易明细信息.xlsx"
+        ]
+      },
+      "issue": ""
+    },
+    {
+      "id": "LEGACY-001",
+      "title": "旧版映射/图谱/汇总/导出接口兼容",
+      "status": "PASS",
+      "duration_ms": 65215,
+      "evidence": {
+        "legacy_nodes": 573,
+        "legacy_edges": 600,
+        "filter_nodes": 676,
+        "export_csv_bytes": 328820642,
+        "export_graph_bytes": 53692,
+        "subjects": 403110
+      },
+      "issue": ""
+    },
+    {
+      "id": "SEC-001",
+      "title": "授权注销接口安全性检查",
+      "status": "PASS",
+      "duration_ms": 3,
+      "evidence": {
+        "status": 400,
+        "detail": "请提交确认参数",
+        "licensed_after": true
+      },
+      "issue": ""
+    }
+  ],
+  "notes": [],
+  "totals": {
+    "pass": 18,
+    "warn": 0,
+    "fail": 0
+  }
+}
