@@ -2,6 +2,9 @@ import type { ProcessResponse } from '../../types';
 import type { LayoutTreeEdge } from './flowTypes';
 
 export function layoutFlowGraph(graph: ProcessResponse['flow_graph']) {
+  if (graph.nodes.length > 800) {
+    return layoutLargeFlowGraph(graph);
+  }
   const nodeIds = graph.nodes.map((node) => node.id);
   const layoutEdges = buildLayoutEdges(graph);
   const outgoing = new Map<string, LayoutTreeEdge[]>();
@@ -64,6 +67,31 @@ export function layoutFlowGraph(graph: ProcessResponse['flow_graph']) {
     nextY += rootGap;
   }
   return positions;
+}
+
+function layoutLargeFlowGraph(graph: ProcessResponse['flow_graph']) {
+  const positions = new Map<string, { x: number; y: number }>();
+  const sortedNodes = [...graph.nodes].sort((a, b) => nodeWeight(b) - nodeWeight(a) || String(a.id).localeCompare(String(b.id)));
+  const columns = Math.max(6, Math.ceil(Math.sqrt(Math.max(1, sortedNodes.length))));
+  const xGap = 300;
+  const yGap = 118;
+  const xStart = 72;
+  const yStart = 80;
+
+  sortedNodes.forEach((node, index) => {
+    const col = index % columns;
+    const row = Math.floor(index / columns);
+    positions.set(node.id, {
+      x: xStart + col * xGap,
+      y: yStart + row * yGap,
+    });
+  });
+
+  return positions;
+}
+
+function nodeWeight(node: ProcessResponse['flow_graph']['nodes'][number]) {
+  return Number(node.amount_in ?? 0) + Number(node.amount_out ?? 0) + Number(node.degree ?? 0) * 1000;
 }
 
 function buildLayoutEdges(graph: ProcessResponse['flow_graph']) {

@@ -43,18 +43,20 @@ Write-Host "Release: $releaseName"
 
 Copy-Item -LiteralPath (Join-Path $DistDir "etl-flow.exe") -Destination $relDir -Force
 
-$duckDbDist = Join-Path $DistDir "tools\duckdb\duckdb.exe"
-$duckDbProject = Join-Path $ProjectRoot "tools\duckdb\duckdb.exe"
+$duckDbDistDir = Join-Path $DistDir "tools\duckdb"
+$duckDbProjectDir = Join-Path $ProjectRoot "tools\duckdb"
+$duckDbDist = Join-Path $duckDbDistDir "duckdb.exe"
+$duckDbProject = Join-Path $duckDbProjectDir "duckdb.exe"
 $duckDbSource = $null
 if (Test-Path -LiteralPath $duckDbDist) {
-    $duckDbSource = $duckDbDist
+    $duckDbSource = $duckDbDistDir
 } elseif (Test-Path -LiteralPath $duckDbProject) {
-    $duckDbSource = $duckDbProject
+    $duckDbSource = $duckDbProjectDir
 }
 if ($duckDbSource) {
     $duckDbDest = Join-Path $relDir "tools\duckdb"
     New-Item -ItemType Directory -Path $duckDbDest -Force | Out-Null
-    Copy-Item -LiteralPath $duckDbSource -Destination $duckDbDest -Force
+    Copy-Item -Path (Join-Path $duckDbSource "*") -Destination $duckDbDest -Recurse -Force
 } else {
     Write-Host "DuckDB CLI not included; place duckdb.exe under tools\duckdb before building an analysis-ready offline package."
 }

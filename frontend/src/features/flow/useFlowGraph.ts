@@ -113,13 +113,10 @@ export function useFlowGraph(params: UseFlowGraphParams) {
 
   const nodePositions = useMemo(() => new Map(nodes.map((node) => [node.id, node.position])), [nodes]);
 
-  const optimizedHandleMap = useMemo(() => buildOptimizedHandleMap(edges, nodes, nodePositions), [nodePositions, edges, nodes]);
-
-
-
   const visibleGraph = useMemo(() => {
     const nodesMap = new Map(nodes.map((n) => [n.id, n]));
     const chosen = new Set(subjectIds);
+    const selectedEdgeIdSet = new Set(selectedEdgeIds);
 
     const hasSubjectFilter = chosen.size > 0;
 
@@ -171,6 +168,10 @@ export function useFlowGraph(params: UseFlowGraphParams) {
       : baseVisibleEdges;
 
     const reciprocalPairKeys = findReciprocalPairKeys(edgeCandidates);
+    const canOptimizeAnchors = optimizeAnchors && edgeCandidates.length <= 300;
+    const optimizedHandleMap = canOptimizeAnchors
+      ? buildOptimizedHandleMap(edgeCandidates, nodes, nodePositions)
+      : new Map();
 
     const visibleEdges = edgeCandidates
 
@@ -180,7 +181,7 @@ export function useFlowGraph(params: UseFlowGraphParams) {
 
         const hasReciprocal = reciprocalPairKeys.has(pairKey);
 
-        const handles = optimizeAnchors
+        const handles = canOptimizeAnchors
 
           ? chooseOptimizedEdgeHandles(
 
@@ -202,7 +203,7 @@ export function useFlowGraph(params: UseFlowGraphParams) {
 
         const labelText = edgeLabelMode === 'none' ? undefined : String(edge.data?.customLabel ?? buildEdgeLabel(edge, edgeLabelMode));
 
-        const selected = selectedEdgeIds.includes(edge.id);
+        const selected = selectedEdgeIdSet.has(edge.id);
 
         const color = pathEdgeIds.has(edge.id) ? '#dc2626' : getEdgeLineColor(edge, lineColor);
 
@@ -307,7 +308,7 @@ export function useFlowGraph(params: UseFlowGraphParams) {
 
     return { nodes: visibleNodes, edges: visibleEdges };
 
-  }, [arrowMode, dataPenetrationEnabled, edgeLabelMode, expandedPenetrationNodeIds, latestEdgeTime, lineColor, lineType, lineWidth, effectiveMinAmount, minAmount, nodePositions, onCollapseDataPenetrationNode, onExpandDataPenetrationNode, optimizeAnchors, optimizedHandleMap, pathResult.edges, pathResult.nodes, edges, nodes, renderLimit, selectedEdgeIds, subjectIds, timeWindow]);
+  }, [arrowMode, dataPenetrationEnabled, edgeLabelMode, expandedPenetrationNodeIds, latestEdgeTime, lineColor, lineType, lineWidth, effectiveMinAmount, minAmount, nodePositions, onCollapseDataPenetrationNode, onExpandDataPenetrationNode, optimizeAnchors, pathResult.edges, pathResult.nodes, edges, nodes, renderLimit, selectedEdgeIds, subjectIds, timeWindow]);
 
 
 
@@ -415,9 +416,7 @@ export function useFlowGraph(params: UseFlowGraphParams) {
 
     nodePositions,
 
-    optimizedHandleMap,
-
-    visibleGraph,
+    visibleGraph,
 
     relationshipRows,
 

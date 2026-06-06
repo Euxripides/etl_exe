@@ -18,7 +18,7 @@ export function FlowLabelFilters(props: {
     <>
       {props.sourceLabelColumn && (
         <Select
-          mode="multiple"
+          mode="tags"
           allowClear
           showSearch
           maxTagCount="responsive"
@@ -34,7 +34,7 @@ export function FlowLabelFilters(props: {
       )}
       {props.targetLabelColumn && (
         <Select
-          mode="multiple"
+          mode="tags"
           allowClear
           showSearch
           maxTagCount="responsive"

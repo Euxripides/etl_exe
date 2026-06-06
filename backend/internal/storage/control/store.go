@@ -66,6 +66,75 @@ func (s *Store) Status() Status {
 	return Status{OK: true, Path: s.path, UpdatedAt: time.Now().Format(time.RFC3339)}
 }
 
+func (s *Store) UpsertSession(sessionID, name string, totalRows, nodes, edges int, analysisTable, status string) error {
+	if s == nil || s.db == nil {
+		return errors.New("control store not initialized")
+	}
+	now := time.Now().Format(time.RFC3339)
+	_, err := s.db.Exec(
+		`INSERT INTO flow_sessions (session_id, name, total_rows, nodes, edges, analysis_table, status, created_at, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+		 ON CONFLICT(session_id) DO UPDATE SET
+		 name=excluded.name, total_rows=excluded.total_rows, nodes=excluded.nodes,
+		 edges=excluded.edges, analysis_table=excluded.analysis_table,
+		 status=excluded.status, updated_at=excluded.updated_at`,
+		sessionID, name, totalRows, nodes, edges, analysisTable, status, now, now,
+	)
+	return err
+}
+
+func (s *Store) RecordImportFile(sessionID, filePath, fileName string, fileSize int64) error {
+	if s == nil || s.db == nil {
+		return errors.New("control store not initialized")
+	}
+	now := time.Now().Format(time.RFC3339)
+	_, err := s.db.Exec(
+		`INSERT INTO flow_import_files (session_id, file_path, file_name, file_size, created_at)
+		 VALUES (?, ?, ?, ?, ?)`,
+		sessionID, filePath, fileName, fileSize, now,
+	)
+	return err
+}
+
+func (s *Store) RecordFieldValues(sessionID, columnName string, values map[string]int) error {
+	if s == nil || s.db == nil {
+		return errors.New("control store not initialized")
+	}
+	now := time.Now().Format(time.RFC3339)
+	for val, cnt := range values {
+		if _, err := s.db.Exec(
+			`INSERT OR REPLACE INTO flow_field_values (session_id, column_name, value, count, updated_at)
+			 VALUES (?, ?, ?, ?, ?)`,
+			sessionID, columnName, val, cnt, now,
+		); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *Store) GetAnalysisTable(sessionID string) (string, error) {
+	if s == nil || s.db == nil {
+		return "", errors.New("control store not initialized")
+	}
+	var tableName string
+	err := s.db.QueryRow(
+		"SELECT analysis_table FROM flow_sessions WHERE session_id = ?", sessionID,
+	).Scan(&tableName)
+	if err != nil {
+		return "", err
+	}
+	return tableName, nil
+}
+
+func (s *Store) DeleteSession(sessionID string) error {
+	if s == nil || s.db == nil {
+		return errors.New("control store not initialized")
+	}
+	_, err := s.db.Exec("DELETE FROM flow_sessions WHERE session_id = ?", sessionID)
+	return err
+}
+
 func (s *Store) init() error {
 	if s == nil || s.db == nil {
 		return errors.New("control store not initialized")

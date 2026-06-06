@@ -65,6 +65,7 @@ export function FlowStyleToolbar(props: {
           { label: '渲染全部关系', value: 0 },
           { label: '渲染前 100 条', value: 100 },
           { label: '渲染前 200 条', value: 200 },
+          { label: '渲染前 300 条', value: 300 },
           { label: '渲染前 400 条', value: 400 },
           { label: '渲染前 600 条', value: 600 },
         ]} />

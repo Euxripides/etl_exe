@@ -28,7 +28,7 @@ export function FlowGraphFilters(props: {
         <strong>主体筛选</strong>
       </div>
       <Select
-        mode="multiple"
+        mode="tags"
         allowClear
         showSearch
         maxTagCount="responsive"

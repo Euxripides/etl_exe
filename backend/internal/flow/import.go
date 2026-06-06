@@ -25,6 +25,7 @@ type FileReader interface {
 }
 
 type RowHandler func(RawRow) error
+type IndexedRowHandler func(headers []string, cells []string) error
 
 var ErrStopScan = errors.New("stop scan")
 
@@ -197,6 +198,11 @@ type ExcelFileReader struct {
 	Progress ProgressFn
 }
 
+type ExcelSheetInfo struct {
+	Name      string
+	HasHeader bool
+}
+
 func isHeaderRow(row []string, headers []string) bool {
 	if len(row) == 0 || len(headers) == 0 {
 		return false
@@ -211,6 +217,45 @@ func isHeaderRow(row []string, headers []string) bool {
 		}
 	}
 	return matchCount >= 3 || (matchCount > 0 && matchCount*2 >= len(headers))
+}
+
+func InspectExcelSheets(path string, headers []string) ([]ExcelSheetInfo, error) {
+	excelOpenMu.Lock()
+	defer excelOpenMu.Unlock()
+
+	f, err := excelize.OpenFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("打开Excel失败: %w", err)
+	}
+	defer f.Close()
+
+	sheets := f.GetSheetList()
+	if len(sheets) == 0 {
+		return nil, fmt.Errorf("Excel文件没有工作表")
+	}
+
+	result := make([]ExcelSheetInfo, 0, len(sheets))
+	for idx, sheet := range sheets {
+		hasHeader := idx == 0
+		if idx > 0 && len(headers) > 0 {
+			hasHeader = false
+			iter, err := f.Rows(sheet)
+			if err != nil {
+				return nil, err
+			}
+			if iter.Next() {
+				rowData, err := iter.Columns()
+				if err != nil {
+					iter.Close()
+					return nil, err
+				}
+				hasHeader = isHeaderRow(rowData, headers)
+			}
+			iter.Close()
+		}
+		result = append(result, ExcelSheetInfo{Name: sheet, HasHeader: hasHeader})
+	}
+	return result, nil
 }
 
 func (r *ExcelFileReader) ReadAll() ([]RawRow, []error) {
@@ -421,6 +466,102 @@ func scanExcelFile(path string, progress ProgressFn, rowFn RowHandler) ([]string
 	return headers, rowCount, errs, nil
 }
 
+func ScanExcelRowsWithProgress(path string, progress ProgressFn, rowFn IndexedRowHandler) ([]string, int, []error, error) {
+	return scanExcelRowsIndexed(path, progress, false, rowFn)
+}
+
+func ScanExcelRowsRawWithProgress(path string, progress ProgressFn, rowFn IndexedRowHandler) ([]string, int, []error, error) {
+	return scanExcelRowsIndexed(path, progress, true, rowFn)
+}
+
+func scanExcelRowsIndexed(path string, progress ProgressFn, rawCellValue bool, rowFn IndexedRowHandler) ([]string, int, []error, error) {
+	if progress != nil {
+		progress(0)
+	}
+
+	excelOpenMu.Lock()
+	defer excelOpenMu.Unlock()
+
+	f, err := excelize.OpenFile(path)
+	if err != nil {
+		return nil, 0, nil, fmt.Errorf("打开Excel失败: %w", err)
+	}
+	defer f.Close()
+
+	sheets := f.GetSheetList()
+	if len(sheets) == 0 {
+		return nil, 0, nil, fmt.Errorf("Excel文件没有工作表")
+	}
+
+	var headers []string
+	var errs []error
+	rowCount := 0
+
+	progressInterval := 5000
+	lastReported := 0
+	stop := false
+
+	for _, sheet := range sheets {
+		if stop {
+			break
+		}
+		iter, err := f.Rows(sheet)
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+
+		rowIdx := 0
+		for iter.Next() {
+			rowData, err := iter.Columns(excelize.Options{RawCellValue: rawCellValue})
+			if err != nil {
+				errs = append(errs, err)
+				continue
+			}
+			if rowIdx == 0 {
+				if len(headers) == 0 {
+					headers = make([]string, len(rowData))
+					for i, h := range rowData {
+						headers[i] = strings.TrimSpace(h)
+					}
+					rowIdx++
+					continue
+				}
+				if isHeaderRow(rowData, headers) {
+					rowIdx++
+					continue
+				}
+			}
+			if cellsHaveData(rowData) {
+				if err := rowFn(headers, rowData); err != nil {
+					if errors.Is(err, ErrStopScan) {
+						stop = true
+						break
+					}
+					errs = append(errs, err)
+				}
+				rowCount++
+			}
+			rowIdx++
+			if progress != nil && rowCount-lastReported >= progressInterval {
+				progress(rowCount)
+				lastReported = rowCount
+			}
+		}
+		iter.Close()
+	}
+
+	if progress != nil && rowCount > lastReported {
+		progress(rowCount)
+	}
+
+	if rowCount == 0 {
+		return headers, 0, nil, fmt.Errorf("文件为空或只有表头")
+	}
+
+	return headers, rowCount, errs, nil
+}
+
 func processExcelRow(result *[]RawRow, cells []string, headers []string) {
 	if row, hasData := rawRowFromCells(cells, headers); hasData {
 		*result = append(*result, row)
@@ -440,6 +581,15 @@ func rawRowFromCells(cells []string, headers []string) (RawRow, bool) {
 		}
 	}
 	return row, hasData
+}
+
+func cellsHaveData(cells []string) bool {
+	for _, val := range cells {
+		if strings.TrimSpace(val) != "" {
+			return true
+		}
+	}
+	return false
 }
 
 func InspectFile(path string, sampleLimit int) (*FileInspectResult, error) {

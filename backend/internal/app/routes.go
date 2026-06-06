@@ -34,6 +34,7 @@ type FlowSession struct {
 	ColumnValues      map[string][]string `json:"column_values,omitempty"`
 	StandardCachePath string              `json:"standard_cache_path,omitempty"`
 	StandardCacheKey  string              `json:"standard_cache_key,omitempty"`
+	AnalysisTable     string              `json:"analysis_table,omitempty"`
 	Mapping           []flow.FieldMapping `json:"mapping,omitempty"`
 	CreatedAt         time.Time           `json:"created_at"`
 	Nodes             int                 `json:"nodes,omitempty"`
@@ -102,6 +103,7 @@ func (s *SessionStore) Delete(id string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	delete(s.sessions, id)
+	s.save()
 }
 
 func (s *SessionStore) List() []*FlowSession {

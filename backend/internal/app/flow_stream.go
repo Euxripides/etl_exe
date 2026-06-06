@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"encoding/csv"
 	"fmt"
 	"os"
@@ -8,11 +9,15 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
+	"etl-flow/internal/analysis/duckdb"
 	"etl-flow/internal/flow"
 )
 
 const maxSessionRowsInMemory = 100000
+const defaultFlowEdgeLimit = 600
+const maxInteractiveFlowEdges = 1200
 const cacheAmountCentsColumn = "__amount_cents"
 
 type flowBuildResult struct {
@@ -197,6 +202,13 @@ func (a *flowGraphAccumulator) finish() *flow.FlowGraph {
 }
 
 func (h *Handler) buildFlowFromSession(fs *FlowSession, mapping []flow.FieldMapping, payload map[string]interface{}) (*flowBuildResult, *FormatWarnings) {
+	if h.analysisEngine != nil && h.analysisEngine.Available() && fs.AnalysisTable != "" {
+		if result, warnings := h.buildFlowFromDuckDB(fs, mapping, payload); result != nil {
+			return result, warnings
+		}
+		h.log.Warn().Str("session_id", fs.ID).Str("table", fs.AnalysisTable).Msg("DuckDB建图失败，回退到文件读取")
+	}
+
 	acc := newFlowGraphAccumulator(determineFlowMaxEdges(payload), fs.Columns, 200)
 	cacheKey := standardCacheKey(mapping)
 	cacheRows := make([]flow.StandardRow, 0, minInt(maxSessionRowsInMemory, maxInt(fs.TotalRows, 0)))
@@ -332,19 +344,425 @@ func (h *Handler) buildFlowFromSession(fs *FlowSession, mapping []flow.FieldMapp
 	}, nil
 }
 
+func (h *Handler) buildFlowFromDuckDB(fs *FlowSession, mapping []flow.FieldMapping, payload map[string]interface{}) (*flowBuildResult, *FormatWarnings) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+
+	q := newDuckDBGraphQuery(fs.AnalysisTable, mapping, payload, h.directionStore)
+	if q == nil {
+		return nil, nil
+	}
+
+	start := time.Now()
+	edges, summary, err := q.executeEdgesWithSummary(ctx, h.analysisEngine)
+	if err != nil {
+		h.log.Warn().Err(err).Str("session_id", fs.ID).Msg("DuckDB SQL聚合建边失败，回退到文件读取")
+		return nil, nil
+	}
+	nodes := q.buildNodes(edges, summary)
+	h.log.Info().
+		Str("session_id", fs.ID).
+		Str("table", fs.AnalysisTable).
+		Int("rows", summary.TotalRows).
+		Int("nodes", len(nodes)).
+		Int("edges", len(edges)).
+		Dur("duration", time.Since(start)).
+		Msg("DuckDB建图完成")
+
+	graph := &flow.FlowGraph{
+		Nodes: nodes,
+		Edges: edges,
+		Meta: map[string]interface{}{
+			"total_nodes":    len(nodes),
+			"total_edges":    len(edges),
+			"rendered_nodes": len(nodes),
+			"rendered_edges": len(edges),
+			"edge_limit":     q.maxEdges,
+			"truncated":      q.maxEdges > 0 && len(edges) >= q.maxEdges,
+		},
+	}
+
+	return &flowBuildResult{
+		Graph:     graph,
+		Summary:   summary,
+		Preview:   nil,
+		Columns:   fs.Columns,
+		Rows:      summary.TotalRows,
+		CacheRows: nil,
+	}, nil
+}
+
+func duckRowToRawRow(row map[string]interface{}) flow.RawRow {
+	raw := make(flow.RawRow, len(row))
+	for k, v := range row {
+		switch val := v.(type) {
+		case string:
+			raw[k] = val
+		case float64:
+			raw[k] = strconv.FormatFloat(val, 'f', -1, 64)
+		default:
+			if v != nil {
+				raw[k] = fmt.Sprintf("%v", v)
+			}
+		}
+	}
+	return raw
+}
+
+type duckDBGraphQuery struct {
+	tableName        string
+	maxEdges         int
+	sourceCol        string
+	sourceAccountCol string
+	sourceIDCol      string
+	targetCol        string
+	targetAccountCol string
+	targetIDCol      string
+	amountCol        string
+	timeCol          string
+	directionCol     string
+	startDate        string
+	endDate          string
+	directions       []string
+}
+
+func newDuckDBGraphQuery(tableName string, mapping []flow.FieldMapping, payload map[string]interface{}, ds *flow.DirectionStore) *duckDBGraphQuery {
+	q := &duckDBGraphQuery{tableName: tableName, maxEdges: determineFlowMaxEdges(payload)}
+	m := make(map[string]string)
+	for _, fm := range mapping {
+		m[fm.TargetField] = fm.SourceColumn
+	}
+	q.sourceCol = m["付款方户名"]
+	q.sourceAccountCol = m["付款方账号"]
+	q.sourceIDCol = m["付款方证件号"]
+	q.targetCol = m["收款方户名"]
+	q.targetAccountCol = m["收款方账号"]
+	q.targetIDCol = m["收款方证件号"]
+	q.amountCol = m["交易金额"]
+	q.timeCol = m["交易时间"]
+	q.directionCol = m["收支方向"]
+	if q.sourceCol == "" && q.sourceAccountCol == "" {
+		q.sourceCol = m["source"]
+		q.sourceAccountCol = m["source_account"]
+	}
+	if q.targetCol == "" && q.targetAccountCol == "" {
+		q.targetCol = m["target"]
+		q.targetAccountCol = m["target_card"]
+	}
+	if q.amountCol == "" {
+		q.amountCol = m["amount"]
+	}
+	if q.timeCol == "" {
+		q.timeCol = m["time"]
+	}
+	if q.directionCol == "" {
+		q.directionCol = m["direction"]
+	}
+	if q.amountCol == "" || q.timeCol == "" || q.directionCol == "" {
+		return nil
+	}
+	if start, ok := payload["start_date"].(string); ok {
+		q.startDate = strings.TrimSpace(start)
+	}
+	if end, ok := payload["end_date"].(string); ok {
+		q.endDate = strings.TrimSpace(end)
+	}
+	if dirs, ok := payload["directions"].([]interface{}); ok {
+		for _, d := range dirs {
+			if s, ok := d.(string); ok {
+				q.directions = append(q.directions, s)
+			}
+		}
+	}
+	return q
+}
+
+func (q *duckDBGraphQuery) quote(s string) string {
+	return fmt.Sprintf(`"%s"`, s)
+}
+
+func (q *duckDBGraphQuery) sourceExpr() string {
+	cols := []string{q.sourceAccountCol, q.sourceIDCol, q.sourceCol}
+	return q.coalesceExpr(cols)
+}
+
+func (q *duckDBGraphQuery) targetExpr() string {
+	cols := []string{q.targetAccountCol, q.targetIDCol, q.targetCol}
+	return q.coalesceExpr(cols)
+}
+
+func (q *duckDBGraphQuery) coalesceExpr(cols []string) string {
+	var parts []string
+	for _, c := range cols {
+		if c != "" {
+			parts = append(parts, fmt.Sprintf("NULLIF(TRIM(%s), '')", q.quote(c)))
+		}
+	}
+	if len(parts) == 0 {
+		return "''"
+	}
+	return "COALESCE(" + strings.Join(parts, ", ") + ")"
+}
+
+func (q *duckDBGraphQuery) whereClause() string {
+	var parts []string
+	if len(q.directions) > 0 {
+		var qdirs []string
+		for _, d := range q.directions {
+			qdirs = append(qdirs, fmt.Sprintf("'%s'", strings.ReplaceAll(d, "'", "''")))
+		}
+		parts = append(parts, fmt.Sprintf("%s IN (%s)", q.quote(q.directionCol), strings.Join(qdirs, ",")))
+	}
+	if q.startDate != "" {
+		parts = append(parts, fmt.Sprintf("%s >= '%s'", q.quote(q.timeCol), q.startDate))
+	}
+	if q.endDate != "" {
+		parts = append(parts, fmt.Sprintf("%s <= '%s'", q.quote(q.timeCol), q.endDate))
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return "WHERE " + strings.Join(parts, " AND ")
+}
+
+func (q *duckDBGraphQuery) executeEdgesWithSummary(ctx context.Context, engine *duckdb.Engine) ([]flow.FlowEdge, flow.Summary, error) {
+	dirCol := q.quote(q.directionCol)
+	amountExpr := fmt.Sprintf("TRY_CAST(%s AS DOUBLE)", q.quote(q.amountCol))
+	timeCol := q.quote(q.timeCol)
+	where := q.whereClause()
+
+	sql := fmt.Sprintf(`
+		WITH filtered AS (
+			SELECT
+				CASE WHEN %s = '出' OR %s = 'out' THEN %s ELSE %s END AS src_id,
+				CASE WHEN %s = '出' OR %s = 'out' THEN %s ELSE %s END AS tgt_id,
+				%s AS amt,
+				%s AS tx_time,
+				%s AS dir
+			FROM %s
+			%s
+		),
+		summary AS (
+			SELECT
+				COUNT(*) AS total_rows,
+				COALESCE(SUM(amt), 0) AS total_amount,
+				COALESCE(SUM(CASE WHEN dir = '进' OR dir = 'in' THEN amt ELSE 0 END), 0) AS in_amount,
+				COALESCE(SUM(CASE WHEN dir = '进' OR dir = 'in' THEN 1 ELSE 0 END), 0) AS in_count,
+				COALESCE(SUM(CASE WHEN NOT (dir = '进' OR dir = 'in') THEN amt ELSE 0 END), 0) AS out_amount,
+				COALESCE(SUM(CASE WHEN NOT (dir = '进' OR dir = 'in') THEN 1 ELSE 0 END), 0) AS out_count,
+				MIN(tx_time) AS start_time,
+				MAX(tx_time) AS end_time
+			FROM filtered
+		),
+		edges AS (
+			SELECT src_id AS source, tgt_id AS target,
+				SUM(amt) AS amount, COUNT(*) AS tx_count,
+				AVG(amt) AS avg_amount, MAX(amt) AS max_amount,
+				MIN(tx_time) AS first_time, MAX(tx_time) AS last_time
+			FROM filtered
+			WHERE src_id != '' AND tgt_id != '' AND src_id != tgt_id
+			GROUP BY src_id, tgt_id
+			ORDER BY amount DESC
+			LIMIT %d
+		)
+		SELECT e.source, e.target, e.amount, e.tx_count, e.avg_amount, e.max_amount, e.first_time, e.last_time,
+			s.total_rows, s.total_amount, s.in_amount, s.in_count, s.out_amount, s.out_count, s.start_time, s.end_time
+		FROM summary s
+		LEFT JOIN edges e ON TRUE
+	`, dirCol, dirCol, q.sourceExpr(), q.targetExpr(),
+		dirCol, dirCol, q.targetExpr(), q.sourceExpr(),
+		amountExpr, timeCol, dirCol, q.quote(q.tableName), where, q.maxEdges)
+
+	rows, err := engine.ExecSQLJSON(ctx, sql)
+	if err != nil {
+		return nil, flow.Summary{}, err
+	}
+
+	edges := make([]flow.FlowEdge, 0, len(rows))
+	summary := flow.Summary{}
+	for _, row := range rows {
+		if summary.TotalRows == 0 {
+			summary = duckSummaryFromRow(row)
+		}
+		source := getStr(row, "source")
+		target := getStr(row, "target")
+		if source == "" || target == "" {
+			continue
+		}
+		e := flow.FlowEdge{
+			ID:      fmt.Sprintf("edge-%s-%s", source, target),
+			Source:  source,
+			Target:  target,
+			Amount:  getFloat(row, "amount"),
+			TxCount: getInt(row, "tx_count"),
+		}
+		e.AvgAmount = getFloat(row, "avg_amount")
+		e.MaxAmount = getFloat(row, "max_amount")
+		e.FirstTime = getStr(row, "first_time")
+		e.LastTime = getStr(row, "last_time")
+		e.Label = fmt.Sprintf("%.2f (%d笔)", e.Amount, e.TxCount)
+		edges = append(edges, e)
+	}
+	return edges, summary, nil
+}
+
+func duckSummaryFromRow(r map[string]interface{}) flow.Summary {
+	return flow.Summary{
+		TotalRows:   getInt(r, "total_rows"),
+		TotalAmount: getFloat(r, "total_amount"),
+		InCount:     getInt(r, "in_count"),
+		InAmount:    getFloat(r, "in_amount"),
+		OutCount:    getInt(r, "out_count"),
+		OutAmount:   getFloat(r, "out_amount"),
+		StartTime:   getStr(r, "start_time"),
+		EndTime:     getStr(r, "end_time"),
+	}
+}
+
+func (q *duckDBGraphQuery) executeSummary(ctx context.Context, engine *duckdb.Engine) flow.Summary {
+	dirCol := q.quote(q.directionCol)
+	amountExpr := fmt.Sprintf("TRY_CAST(%s AS DOUBLE)", q.quote(q.amountCol))
+	timeCol := q.quote(q.timeCol)
+	where := q.whereClause()
+
+	if where == "" {
+		where = "WHERE 1=1"
+	}
+
+	sql := fmt.Sprintf(`
+		SELECT
+			COUNT(*) AS total_rows,
+			COALESCE(SUM(%s), 0) AS total_amount,
+			COALESCE(SUM(CASE WHEN %s = '进' OR %s = 'in' THEN %s ELSE 0 END), 0) AS in_amount,
+			COALESCE(SUM(CASE WHEN %s = '进' OR %s = 'in' THEN 1 ELSE 0 END), 0) AS in_count,
+			COALESCE(SUM(CASE WHEN NOT (%s = '进' OR %s = 'in') THEN %s ELSE 0 END), 0) AS out_amount,
+			COALESCE(SUM(CASE WHEN NOT (%s = '进' OR %s = 'in') THEN 1 ELSE 0 END), 0) AS out_count,
+			MIN(%s) AS start_time,
+			MAX(%s) AS end_time
+		FROM %s
+		%s
+	`, amountExpr, dirCol, dirCol, amountExpr, dirCol, dirCol, dirCol, dirCol, amountExpr, dirCol, dirCol,
+		timeCol, timeCol, q.quote(q.tableName), where)
+
+	rows, err := engine.ExecSQLJSON(ctx, sql)
+	if err != nil || len(rows) == 0 {
+		return flow.Summary{}
+	}
+	r := rows[0]
+	return flow.Summary{
+		TotalRows:   getInt(r, "total_rows"),
+		TotalAmount: getFloat(r, "total_amount"),
+		InCount:     getInt(r, "in_count"),
+		InAmount:    getFloat(r, "in_amount"),
+		OutCount:    getInt(r, "out_count"),
+		OutAmount:   getFloat(r, "out_amount"),
+		StartTime:   getStr(r, "start_time"),
+		EndTime:     getStr(r, "end_time"),
+	}
+}
+
+func (q *duckDBGraphQuery) buildNodes(edges []flow.FlowEdge, summary flow.Summary) []flow.FlowNode {
+	nodeMap := make(map[string]*flow.FlowNode)
+	for _, e := range edges {
+		for _, id := range []string{e.Source, e.Target} {
+			if _, ok := nodeMap[id]; ok {
+				continue
+			}
+			nodeMap[id] = &flow.FlowNode{
+				ID:    id,
+				Label: id,
+				Role:  "entity",
+				Tags:  []string{},
+			}
+		}
+	}
+	for _, e := range edges {
+		s := nodeMap[e.Source]
+		t := nodeMap[e.Target]
+		if s != nil {
+			s.AmountOut += e.Amount
+			s.TxCount += e.TxCount
+			s.OutCount += e.TxCount
+			if e.FirstTime != "" && (s.FirstTime == "" || e.FirstTime < s.FirstTime) {
+				s.FirstTime = e.FirstTime
+			}
+			if e.LastTime != "" && e.LastTime > s.LastTime {
+				s.LastTime = e.LastTime
+			}
+		}
+		if t != nil {
+			t.AmountIn += e.Amount
+			t.TxCount += e.TxCount
+			t.InCount += e.TxCount
+			if e.FirstTime != "" && (t.FirstTime == "" || e.FirstTime < t.FirstTime) {
+				t.FirstTime = e.FirstTime
+			}
+			if e.LastTime != "" && e.LastTime > t.LastTime {
+				t.LastTime = e.LastTime
+			}
+		}
+	}
+	for _, n := range nodeMap {
+		n.Degree = n.InCount + n.OutCount
+	}
+	nodes := make([]flow.FlowNode, 0, len(nodeMap))
+	for _, n := range nodeMap {
+		nodes = append(nodes, *n)
+	}
+	sort.Slice(nodes, func(i, j int) bool { return nodes[i].ID < nodes[j].ID })
+	return nodes
+}
+
+func getStr(row map[string]interface{}, key string) string {
+	if v, ok := row[key].(string); ok {
+		return v
+	}
+	return ""
+}
+
+func getFloat(row map[string]interface{}, key string) float64 {
+	switch v := row[key].(type) {
+	case float64:
+		return v
+	case string:
+		if f, err := strconv.ParseFloat(v, 64); err == nil {
+			return f
+		}
+	}
+	return 0
+}
+
+func getInt(row map[string]interface{}, key string) int {
+	switch v := row[key].(type) {
+	case float64:
+		return int(v)
+	case string:
+		if n, err := strconv.Atoi(v); err == nil {
+			return n
+		}
+	}
+	return 0
+}
+
 func determineFlowMaxEdges(payload map[string]interface{}) int {
-	maxEdges := 600
+	maxEdges := defaultFlowEdgeLimit
 	sourceFilters, _ := payload["source_filters"].([]interface{})
 	targetFilters, _ := payload["target_filters"].([]interface{})
 	detailFilters, _ := payload["detail_filters"].([]interface{})
 	startDate, _ := payload["start_date"].(string)
 	endDate, _ := payload["end_date"].(string)
-	if me, ok := payload["max_edges"].(float64); ok && me > 0 {
-		return int(me)
-	}
 	if hasFilter(sourceFilters) || hasFilter(targetFilters) || hasFilter(detailFilters) ||
 		strings.TrimSpace(startDate) != "" || strings.TrimSpace(endDate) != "" {
-		maxEdges = 5000
+		maxEdges = maxInteractiveFlowEdges
+	}
+	if me, ok := payload["max_edges"].(float64); ok && me > 0 {
+		maxEdges = int(me)
+	}
+	if maxEdges > maxInteractiveFlowEdges {
+		maxEdges = maxInteractiveFlowEdges
+	}
+	if maxEdges <= 0 {
+		maxEdges = defaultFlowEdgeLimit
 	}
 	return maxEdges
 }

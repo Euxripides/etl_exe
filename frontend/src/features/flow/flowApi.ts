@@ -68,8 +68,10 @@ export function loadHistoryItems() {
   return getJson<{ items?: HistoryItem[] }>('/api/flow/history', '读取历史记录失败');
 }
 
-export function loadFlowValues(sessionId: string, column: string, search = '') {
-  return postJson<ErrorDetail & { values?: string[] }>('/api/flow/values', { session_id: sessionId, column, search, limit: 300 }, '读取筛选值失败');
+export type FlowValueOption = { label: string; value: string };
+
+export function loadFlowValues(sessionId: string, column: string, search = '', limit = 2000) {
+  return postJson<ErrorDetail & { values?: string[]; options?: FlowValueOption[] }>('/api/flow/values', { session_id: sessionId, column, search, limit }, '读取筛选值失败');
 }
 
 export async function loadUnknownDirectionValues(sessionId: string, column: string) {

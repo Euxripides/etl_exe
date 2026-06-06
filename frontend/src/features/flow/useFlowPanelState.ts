@@ -52,7 +52,7 @@ export function useFlowPanelState(props: UseFlowPanelStateProps) {
   const [subjectIds, setSubjectIds] = useState<string[]>([]);
   const [edgeLabelMode, setEdgeLabelMode] = useState<EdgeLabelMode>("amount_count");
   const [timeWindow, setTimeWindow] = useState<TimeWindow>("all");
-  const [renderLimit, setRenderLimit] = useState(0);
+  const [renderLimit, setRenderLimit] = useState(300);
   const [minAmount, setMinAmount] = useState(0);
   const [pathSource, setPathSource] = useState<string>();
   const [pathTarget, setPathTarget] = useState<string>();
@@ -65,7 +65,7 @@ export function useFlowPanelState(props: UseFlowPanelStateProps) {
   const [arrowMode, setArrowMode] = useState<ArrowMode>("forward");
   const [lineColor, setLineColor] = useState("#111827");
   const [lineWidth, setLineWidth] = useState(1.2);
-  const [optimizeAnchors, setOptimizeAnchors] = useState(true);
+  const [optimizeAnchors, setOptimizeAnchors] = useState(false);
   const [selectedEdgeIds, setSelectedEdgeIds] = useState<string[]>([]);
   const [edgeDetailOpen, setEdgeDetailOpen] = useState(false);
   const [edgeDetailLoading, setEdgeDetailLoading] = useState(false);
@@ -74,7 +74,7 @@ export function useFlowPanelState(props: UseFlowPanelStateProps) {
   const [selectedGraphLayerIds, setSelectedGraphLayerIds] = useState<string[]>([]);
   const [graphLayerPanelCollapsed, setGraphLayerPanelCollapsed] = useState(false);
   const [toolbarCollapsed, setToolbarCollapsed] = useState(true);
-  const [miniMapCollapsed, setMiniMapCollapsed] = useState(false);
+  const [miniMapCollapsed, setMiniMapCollapsed] = useState(true);
   const [subjectMultiSelect, setSubjectMultiSelect] = useState(false);
   const [nodesDraggable, setNodesDraggable] = useState(true);
   const [dataPenetrationEnabled, setDataPenetrationEnabled] = useState(false);
@@ -168,6 +168,7 @@ export function useFlowPanelState(props: UseFlowPanelStateProps) {
   }
 
   useEffect(() => {
+    if (props.edges.length > 300) return;
     const preloadEdges = props.edges
       .filter((edge) => (edge.data?.detailContext as GraphDetailContext | undefined)?.kind === "imported")
       .slice(0, 4);

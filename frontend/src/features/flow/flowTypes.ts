@@ -209,6 +209,7 @@ export type ImportedDataset = {
   files: string[];
   file_paths?: string[];
   sample: Record<string, unknown>[];
+  column_values?: Record<string, string[]>;
   signature?: string;
   mapping_rule?: {
     signature: string;

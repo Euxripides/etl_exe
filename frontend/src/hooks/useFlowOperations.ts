@@ -1936,6 +1936,9 @@ export function useFlowOperations(options: UseFlowOperationsOptions) {
       try {
         const resp = await fetch(`/api/flow/import-progress/${sessionId}`, { signal: AbortSignal.timeout(5000) });
         const data = await resp.json();
+        if (data.status === "not_found") {
+          throw new Error("导入进度已失效，请从历史数据文件载入或重新导入");
+        }
         if (data.status === "error") {
           throw new Error(data.error || "解析数据失败");
         }
@@ -1953,7 +1956,12 @@ export function useFlowOperations(options: UseFlowOperationsOptions) {
           etaMs: data.eta_ms,
         });
       } catch (err) {
-        if (err instanceof Error && err.message?.includes("解析数据失败")) throw err;
+        if (
+          err instanceof Error &&
+          (err.message?.includes("解析数据失败") || err.message?.includes("导入进度已失效"))
+        ) {
+          throw err;
+        }
       }
     }
     throw new Error("数据解析超时");

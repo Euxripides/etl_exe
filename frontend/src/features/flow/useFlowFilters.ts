@@ -112,6 +112,8 @@ import {
 
 import { normalizeDirectionFilterValues } from './flowAnalysis';
 
+const LARGE_IMPORT_VALUE_PRELOAD_LIMIT = 100000;
+
 
 
 
@@ -223,7 +225,7 @@ export function useFlowFilters(importedDataset: ImportedDataset | null, fieldMap
 
 
 
-  async function loadFieldValues(column: string | undefined, setter: (items: Array<{ label: string; value: string }>) => void, search = '') {
+  async function loadFieldValues(column: string | undefined, setter: (items: Array<{ label: string; value: string }>) => void, search = '', silent = false) {
 
 
 
@@ -247,7 +249,7 @@ export function useFlowFilters(importedDataset: ImportedDataset | null, fieldMap
 
 
 
-      message.error(payload.detail || '读取筛选值失败');
+      if (!silent) message.error(payload.detail || '读取筛选值失败');
 
 
 
@@ -259,7 +261,10 @@ export function useFlowFilters(importedDataset: ImportedDataset | null, fieldMap
 
 
 
-    setter((payload.values ?? []).map((value: string) => ({ label: value, value })));
+    const options = Array.isArray(payload.options) && payload.options.length
+      ? payload.options
+      : (payload.values ?? []).map((value: string) => ({ label: value, value }));
+    setter(options);
 
 
 
@@ -415,26 +420,53 @@ export function useFlowFilters(importedDataset: ImportedDataset | null, fieldMap
     valuePreloadKeyRef.current = preloadKey;
 
     const timer = window.setTimeout(() => {
+      const canUsePreloadedValues = (importedDataset.rows ?? 0) <= LARGE_IMPORT_VALUE_PRELOAD_LIMIT;
+      const colVals = canUsePreloadedValues ? importedDataset.column_values : undefined;
+      if (colVals) {
+        for (const field of SOURCE_FILTER_FIELDS) {
+          const rawColumn = resolveSourceFilterRawColumn(field.value, effectiveMapping, importedDataset.columns ?? []);
+          if (!rawColumn || !colVals[rawColumn]) continue;
+          setSourceValueOptionsByField((current) => ({ ...current, [field.value]: colVals[rawColumn].map((v) => ({ label: v, value: v })) }));
+        }
+        for (const field of TARGET_FILTER_FIELDS) {
+          const rawColumn = resolveTargetFilterRawColumn(field.value, effectiveMapping, importedDataset.columns ?? []);
+          if (!rawColumn || !colVals[rawColumn]) continue;
+          setTargetValueOptionsByField((current) => ({ ...current, [field.value]: colVals[rawColumn].map((v) => ({ label: v, value: v })) }));
+        }
+        for (const field of DETAIL_FILTER_FIELDS) {
+          const rawColumn = resolveDetailFilterRawColumn(field.value, effectiveMapping, importedDataset.columns ?? []);
+          if (!rawColumn || !colVals[rawColumn]) continue;
+          setDetailValueOptionsByField((current) => ({ ...current, [field.value]: colVals[rawColumn].map((v) => ({ label: v, value: v })) }));
+        }
+        if (sourceLabelColumn && colVals[sourceLabelColumn]) {
+          setSourceLabelOptions(colVals[sourceLabelColumn].map((v) => ({ label: v, value: v })));
+        }
+        if (targetLabelColumn && colVals[targetLabelColumn]) {
+          setTargetLabelOptions(colVals[targetLabelColumn].map((v) => ({ label: v, value: v })));
+        }
+        return;
+      }
+      if (!canUsePreloadedValues) return;
       for (const field of SOURCE_FILTER_FIELDS) {
         const rawColumn = resolveSourceFilterRawColumn(field.value, effectiveMapping, importedDataset.columns ?? []);
         if (!rawColumn) continue;
-        loadFieldValues(rawColumn, (items) => setSourceValueOptionsByField((current) => ({ ...current, [field.value]: items })));
+        loadFieldValues(rawColumn, (items) => setSourceValueOptionsByField((current) => ({ ...current, [field.value]: items })), '', true);
       }
       for (const field of TARGET_FILTER_FIELDS) {
         const rawColumn = resolveTargetFilterRawColumn(field.value, effectiveMapping, importedDataset.columns ?? []);
         if (!rawColumn) continue;
-        loadFieldValues(rawColumn, (items) => setTargetValueOptionsByField((current) => ({ ...current, [field.value]: items })));
+        loadFieldValues(rawColumn, (items) => setTargetValueOptionsByField((current) => ({ ...current, [field.value]: items })), '', true);
       }
       for (const field of DETAIL_FILTER_FIELDS) {
         const rawColumn = resolveDetailFilterRawColumn(field.value, effectiveMapping, importedDataset.columns ?? []);
         if (!rawColumn) continue;
-        loadFieldValues(rawColumn, (items) => setDetailValueOptionsByField((current) => ({ ...current, [field.value]: items })));
+        loadFieldValues(rawColumn, (items) => setDetailValueOptionsByField((current) => ({ ...current, [field.value]: items })), '', true);
       }
       if (sourceLabelColumn) {
-        loadFieldValues(sourceLabelColumn, setSourceLabelOptions);
+        loadFieldValues(sourceLabelColumn, setSourceLabelOptions, '', true);
       }
       if (targetLabelColumn) {
-        loadFieldValues(targetLabelColumn, setTargetLabelOptions);
+        loadFieldValues(targetLabelColumn, setTargetLabelOptions, '', true);
       }
     }, 0);
 
@@ -686,7 +718,7 @@ export function useFlowFilters(importedDataset: ImportedDataset | null, fieldMap
 
     end_date: endDatePayload,
 
-    max_edges: hasAuditFilter ? 5000 : 600,
+    max_edges: hasAuditFilter ? 1200 : 600,
 
 
 
@@ -775,6 +807,8 @@ export function useFlowFilters(importedDataset: ImportedDataset | null, fieldMap
 
 
   function loadSourceFilterValues(field: SourceFilterField, search = '') {
+    const existing = sourceValueOptionsByField[field];
+    if (!search && existing && existing.length) return;
 
 
 
@@ -883,6 +917,8 @@ export function useFlowFilters(importedDataset: ImportedDataset | null, fieldMap
 
 
   function loadTargetFilterValues(field: TargetFilterField, search = '') {
+    const existing = targetValueOptionsByField[field];
+    if (!search && existing && existing.length) return;
 
 
 
@@ -975,6 +1011,8 @@ export function useFlowFilters(importedDataset: ImportedDataset | null, fieldMap
 
 
   function loadDetailFilterValues(field: DetailFilterField, search = '') {
+    const existing = detailValueOptionsByField[field];
+    if (!search && existing && existing.length) return;
 
 
 

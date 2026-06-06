@@ -1,6 +1,9 @@
 package app
 
 import (
+	"bufio"
+	"context"
+	"encoding/csv"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -11,16 +14,24 @@ import (
 	"sync"
 	"time"
 
+	"etl-flow/internal/analysis/duckdb"
 	"etl-flow/internal/flow"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
+	"github.com/xuri/excelize/v2"
 )
 
 const defaultEdgeDetailLimit = 10000
 const maxFlowValueScanRows = 200000
 const maxCachedColumnValues = 300
+const maxPreloadedColumnValueRows = 100000
 const maxPreloadDetailRows = 20000
+
+type FlowValueOption struct {
+	Label string `json:"label"`
+	Value string `json:"value"`
+}
 
 type ImportProgress struct {
 	Status     string                 `json:"status"`
@@ -38,6 +49,20 @@ type ImportProgress struct {
 	Error      string                 `json:"error,omitempty"`
 	startTime  time.Time
 	mu         sync.Mutex
+}
+
+func (p *ImportProgress) updateETA() {
+	if p.startTime.IsZero() {
+		return
+	}
+	elapsed := time.Since(p.startTime).Milliseconds()
+	p.ElapsedMs = elapsed
+	if p.RowsParsed > 0 && p.RowsTotal > 0 && p.RowsParsed < p.RowsTotal {
+		rate := float64(elapsed) / float64(p.RowsParsed)
+		p.EtaMs = int64(rate * float64(p.RowsTotal-p.RowsParsed))
+	} else {
+		p.EtaMs = 0
+	}
 }
 
 type FlowPreloadCache struct {
@@ -233,7 +258,7 @@ func (h *Handler) runAsyncImport(sessionID, sessionDir string, fileNames, filePa
 			}
 			elapsed := time.Since(startTime).Milliseconds()
 			p.ElapsedMs = elapsed
-			p.EtaMs = 0
+			p.updateETA()
 		})
 	}
 
@@ -246,35 +271,60 @@ func (h *Handler) runAsyncImport(sessionID, sessionDir string, fileNames, filePa
 		return
 	}
 
-	prog.update(func(p *ImportProgress) {
-		p.Status = "standardizing"
-		p.Percent = 99
-		p.RowsParsed = totalRows
-		p.RowsTotal = totalRows
-	})
+	sig, savedMapping := h.mapping.FindForColumns(columns)
+	if savedMapping != nil {
+		mapping = savedMapping
+	}
 
-	h.store.Set(sessionID, &FlowSession{
-		ID:        sessionID,
-		Files:     fileNames,
-		FilePaths: filePaths,
-		Columns:   columns,
-		TotalRows: totalRows,
-		RawRows:   sampleRawRows,
-		ColumnValues: collectColumnValuesFromRowsByColumn(
+	var initialColumnValues map[string][]string
+	if totalRows > 0 && totalRows <= maxPreloadedColumnValueRows {
+		initialColumnValues = collectColumnValuesFromRowsByColumn(
 			sampleRawRows,
 			columns,
 			maxCachedColumnValues,
-		),
-		CreatedAt: time.Now(),
-		Mapping:   mapping,
-	})
+		)
+	}
+
+	fs := &FlowSession{
+		ID:           sessionID,
+		Files:        fileNames,
+		FilePaths:    filePaths,
+		Columns:      columns,
+		TotalRows:    totalRows,
+		RawRows:      sampleRawRows,
+		ColumnValues: initialColumnValues,
+		CreatedAt:    time.Now(),
+		Mapping:      mapping,
+	}
+
+	h.store.Set(sessionID, fs)
+
+	if h.controlStore != nil {
+		_ = h.controlStore.UpsertSession(sessionID, strings.Join(fileNames, ", "), totalRows, 0, 0, "", "created")
+		for i, path := range filePaths {
+			name := ""
+			if i < len(fileNames) {
+				name = fileNames[i]
+			}
+			_ = h.controlStore.RecordImportFile(sessionID, path, name, 0)
+		}
+	}
+
+	if h.analysisEngine != nil && h.analysisEngine.Available() {
+		prog.update(func(p *ImportProgress) {
+			p.Status = "loading"
+			p.Percent = 0
+			p.RowsTotal = totalRows
+		})
+		go h.standardizeAndLoadToDuckDB(sessionID, fileNames, filePaths, columns, mapping, sig, prog, totalRows)
+		return
+	}
 
 	var mappingRule interface{}
-	sig, savedMapping := h.mapping.FindForColumns(columns)
-	if savedMapping != nil {
+	if sig != "" {
 		mappingRule = map[string]interface{}{
 			"signature": sig,
-			"mapping":   savedMapping,
+			"mapping":   mapping,
 		}
 	}
 
@@ -292,13 +342,668 @@ func (h *Handler) runAsyncImport(sessionID, sessionDir string, fileNames, filePa
 			"mapping_rule": mappingRule,
 		}
 	})
-
 }
 
 func (p *ImportProgress) update(fn func(p *ImportProgress)) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	fn(p)
+}
+
+func (h *Handler) standardizeAndLoadToDuckDB(sessionID string, fileNames, filePaths, columns []string, mapping []flow.FieldMapping, sig string, prog *ImportProgress, estimatedRows int) {
+	tableName := "flow_" + sessionID
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
+	defer cancel()
+	loadStart := time.Now()
+
+	h.cleanupOldDuckDBTables(ctx, sessionID)
+	h.log.Info().
+		Str("session_id", sessionID).
+		Str("table", tableName).
+		Int("estimated_rows", estimatedRows).
+		Int("files", len(filePaths)).
+		Msg("DuckDB分析面后台加载开始")
+
+	allCSV := true
+	allDirectXLSX := len(filePaths) > 0
+	for _, path := range filePaths {
+		ext := strings.ToLower(filepath.Ext(path))
+		if ext == ".xlsx" || ext == ".xls" || ext == ".xlsm" {
+			allCSV = false
+		} else {
+			allDirectXLSX = false
+		}
+		if ext != ".xlsx" && ext != ".xlsm" {
+			allDirectXLSX = false
+		}
+	}
+
+	var totalRows int
+	loadedDirect := false
+	var colValues map[string]map[string]int
+	if estimatedRows > 0 && estimatedRows <= maxPreloadedColumnValueRows {
+		colValues = make(map[string]map[string]int)
+		for _, col := range columns {
+			colValues[col] = make(map[string]int)
+		}
+	}
+
+	if allCSV {
+		stageStart := time.Now()
+		if err := h.analysisEngine.CreateTableFromCSVFiles(ctx, tableName, filePaths); err != nil {
+			h.log.Warn().Err(err).Str("session_id", sessionID).Str("table", tableName).Msg("DuckDB直接读CSV失败，回退逐行加载")
+			_ = h.analysisEngine.DropTable(ctx, tableName)
+		} else {
+			countStart := time.Now()
+			rowCount, _ := h.analysisEngine.TableRowCount(ctx, tableName)
+			totalRows = rowCount
+			loadedDirect = totalRows > 0
+			h.log.Info().
+				Str("session_id", sessionID).
+				Str("table", tableName).
+				Int("rows", totalRows).
+				Dur("load_duration", time.Since(stageStart)).
+				Dur("count_duration", time.Since(countStart)).
+				Float64("rows_per_sec", rowsPerSecond(totalRows, time.Since(stageStart))).
+				Msg("DuckDB直接CSV加载完成")
+		}
+	}
+
+	if !loadedDirect && allDirectXLSX {
+		prog.update(func(p *ImportProgress) {
+			p.Status = "loading"
+			p.Percent = 5
+			p.Text = "正在用DuckDB直接读取Excel..."
+		})
+		stageStart := time.Now()
+		sheets, err := h.duckDBExcelSheetReads(filePaths, columns)
+		if err != nil {
+			h.log.Warn().Err(err).Str("session_id", sessionID).Msg("DuckDB Excel工作表检查失败，回退逐行加载")
+		} else if err := h.analysisEngine.CreateTableFromXLSXFiles(ctx, tableName, sheets); err != nil {
+			h.log.Warn().Err(err).Str("session_id", sessionID).Str("table", tableName).Msg("DuckDB直接读Excel失败，回退逐行加载")
+			_ = h.analysisEngine.DropTable(ctx, tableName)
+		} else {
+			countStart := time.Now()
+			rowCount, _ := h.analysisEngine.TableRowCount(ctx, tableName)
+			totalRows = rowCount
+			loadedDirect = totalRows > 0
+			h.log.Info().
+				Str("session_id", sessionID).
+				Str("table", tableName).
+				Int("rows", totalRows).
+				Int("sheets", len(sheets)).
+				Dur("load_duration", time.Since(stageStart)).
+				Dur("count_duration", time.Since(countStart)).
+				Float64("rows_per_sec", rowsPerSecond(totalRows, time.Since(stageStart))).
+				Msg("DuckDB直接Excel加载完成")
+		}
+	}
+
+	if !loadedDirect {
+		convertStart := time.Now()
+		cacheDir := filepath.Join(h.cfg.DataDir, "flow_cache")
+		os.MkdirAll(cacheDir, 0755)
+		csvPath := filepath.Join(cacheDir, sessionID+"_raw_load.csv")
+
+		f, err := os.Create(csvPath)
+		if err != nil {
+			h.log.Warn().Err(err).Str("session_id", sessionID).Msg("DuckDB后台加载CSV创建失败")
+			h.finalizeImportProgress(prog, sessionID, fileNames, estimatedRows, columns, nil, sig, mapping)
+			return
+		}
+
+		buffered := bufio.NewWriterSize(f, 4*1024*1024)
+		writer := csv.NewWriter(buffered)
+		_ = writer.Write(columns)
+
+		totalRows = 0
+		lastUpdate := time.Now()
+		for _, path := range filePaths {
+			scanErr := h.writeRowsToDuckDBCSV(path, columns, mapping, writer, colValues, &totalRows, estimatedRows, prog, &lastUpdate)
+			if scanErr != nil {
+				h.log.Warn().Err(scanErr).Str("session_id", sessionID).Msg("DuckDB后台加载文件扫描失败")
+				continue
+			}
+		}
+
+		writer.Flush()
+		writeErr := writer.Error()
+		if flushErr := buffered.Flush(); writeErr == nil {
+			writeErr = flushErr
+		}
+		if closeErr := f.Close(); writeErr == nil {
+			writeErr = closeErr
+		}
+		if writeErr != nil {
+			os.Remove(csvPath)
+			h.log.Warn().Err(writeErr).Str("session_id", sessionID).Msg("DuckDB后台加载CSV写入失败")
+			h.finalizeImportProgress(prog, sessionID, fileNames, totalRows, columns, nil, sig, mapping)
+			return
+		}
+
+		if totalRows == 0 {
+			os.Remove(csvPath)
+			h.finalizeImportProgress(prog, sessionID, fileNames, 0, columns, nil, sig, mapping)
+			return
+		}
+		h.log.Info().
+			Str("session_id", sessionID).
+			Str("table", tableName).
+			Int("rows", totalRows).
+			Dur("duration", time.Since(convertStart)).
+			Float64("rows_per_sec", rowsPerSecond(totalRows, time.Since(convertStart))).
+			Msg("Excel/文件转换临时CSV完成")
+
+		prog.update(func(p *ImportProgress) {
+			p.Status = "loading"
+			p.Percent = 99
+			p.Text = "正在导入DuckDB..."
+		})
+
+		_ = h.analysisEngine.DropTable(ctx, tableName)
+		duckStart := time.Now()
+		if err := h.analysisEngine.CreateTableFromCSV(ctx, tableName, csvPath); err != nil {
+			os.Remove(csvPath)
+			h.log.Warn().Err(err).Str("session_id", sessionID).Str("table", tableName).Msg("DuckDB后台建表失败")
+			h.finalizeImportProgress(prog, sessionID, fileNames, totalRows, columns, nil, sig, mapping)
+			return
+		}
+		h.log.Info().
+			Str("session_id", sessionID).
+			Str("table", tableName).
+			Int("rows", totalRows).
+			Dur("duration", time.Since(duckStart)).
+			Float64("rows_per_sec", rowsPerSecond(totalRows, time.Since(duckStart))).
+			Msg("DuckDB临时CSV建表完成")
+		os.Remove(csvPath)
+
+		countStart := time.Now()
+		rowCount, _ := h.analysisEngine.TableRowCount(ctx, tableName)
+		totalRows = rowCount
+		h.log.Info().
+			Str("session_id", sessionID).
+			Str("table", tableName).
+			Int("rows", totalRows).
+			Dur("duration", time.Since(countStart)).
+			Msg("DuckDB行数确认完成")
+	}
+
+	if totalRows == 0 {
+		h.finalizeImportProgress(prog, sessionID, fileNames, 0, columns, nil, sig, mapping)
+		return
+	}
+
+	h.log.Info().
+		Str("session_id", sessionID).
+		Str("table", tableName).
+		Int("rows", totalRows).
+		Dur("duration", time.Since(loadStart)).
+		Float64("rows_per_sec", rowsPerSecond(totalRows, time.Since(loadStart))).
+		Msg("DuckDB分析面后台加载完成")
+
+	fs, ok := h.store.Get(sessionID)
+	if ok {
+		fs.AnalysisTable = tableName
+		fs.TotalRows = totalRows
+
+		columnValues := make(map[string][]string, len(colValues))
+		for col, vals := range colValues {
+			if len(vals) == 0 {
+				continue
+			}
+			var list []string
+			for v := range vals {
+				list = append(list, v)
+			}
+			sort.Strings(list)
+			columnValues[col] = list
+		}
+		if len(columnValues) > 0 {
+			if fs.ColumnValues == nil {
+				fs.ColumnValues = columnValues
+			} else {
+				for col, list := range columnValues {
+					fs.ColumnValues[col] = list
+				}
+			}
+		} else if totalRows > maxPreloadedColumnValueRows {
+			fs.ColumnValues = nil
+		}
+		h.store.Set(sessionID, fs)
+	}
+
+	if h.controlStore != nil {
+		_ = h.controlStore.UpsertSession(sessionID, strings.Join(fileNames, ", "), totalRows, 0, 0, tableName, "loaded")
+	}
+
+	h.finalizeImportProgress(prog, sessionID, fileNames, totalRows, columns, nil, sig, mapping)
+}
+
+func (h *Handler) duckDBExcelSheetReads(filePaths []string, columns []string) ([]duckdb.ExcelSheetRead, error) {
+	reads := make([]duckdb.ExcelSheetRead, 0, len(filePaths))
+	for _, path := range filePaths {
+		sheets, err := flow.InspectExcelSheets(path, columns)
+		if err != nil {
+			return nil, err
+		}
+		for _, sheet := range sheets {
+			reads = append(reads, duckdb.ExcelSheetRead{
+				Path:   path,
+				Sheet:  sheet.Name,
+				Header: sheet.HasHeader,
+			})
+		}
+	}
+	if len(reads) == 0 {
+		return nil, fmt.Errorf("Excel文件没有可读取的工作表")
+	}
+	reads[0].Header = true
+	return reads, nil
+}
+
+func (h *Handler) writeRowsToDuckDBCSV(path string, columns []string, mapping []flow.FieldMapping, writer *csv.Writer, colValues map[string]map[string]int, totalRows *int, estimatedRows int, prog *ImportProgress, lastUpdate *time.Time) error {
+	if isExcelPath(path) {
+		return h.writeExcelRowsToDuckDBCSV(path, columns, mapping, writer, colValues, totalRows, estimatedRows, prog, lastUpdate)
+	}
+	_, _, _, err := flow.ScanFileWithProgress(path, nil, func(raw flow.RawRow) error {
+		record := make([]string, len(columns))
+		for i, col := range columns {
+			val := raw[col]
+			record[i] = val
+			addCachedColumnValue(colValues, col, val)
+		}
+		if err := writer.Write(record); err != nil {
+			return err
+		}
+		*totalRows++
+		updateDuckDBLoadProgress(totalRows, estimatedRows, prog, lastUpdate)
+		return nil
+	})
+	return err
+}
+
+func (h *Handler) writeExcelRowsToDuckDBCSV(path string, columns []string, mapping []flow.FieldMapping, writer *csv.Writer, colValues map[string]map[string]int, totalRows *int, estimatedRows int, prog *ImportProgress, lastUpdate *time.Time) error {
+	var headerIndex map[string]int
+	var columnIndexes []int
+	timeColumn := mappingSourceColumn(mapping, "交易时间")
+	timeColumnIndex := -1
+	for i, col := range columns {
+		if col == timeColumn {
+			timeColumnIndex = i
+			break
+		}
+	}
+	_, _, _, err := flow.ScanExcelRowsRawWithProgress(path, nil, func(headers []string, cells []string) error {
+		if headerIndex == nil {
+			headerIndex = make(map[string]int, len(headers))
+			for i, header := range headers {
+				header = strings.TrimSpace(header)
+				if header != "" {
+					headerIndex[header] = i
+				}
+			}
+			columnIndexes = columnIndexesForHeaders(columns, headerIndex)
+		}
+		record := make([]string, len(columns))
+		for i, col := range columns {
+			val := ""
+			if i < len(columnIndexes) {
+				idx := columnIndexes[i]
+				if idx >= 0 && idx < len(cells) {
+					val = strings.TrimSpace(cells[idx])
+				}
+			}
+			if i == timeColumnIndex {
+				val = excelRawTimeValue(val)
+			}
+			record[i] = val
+			addCachedColumnValue(colValues, col, val)
+		}
+		if err := writer.Write(record); err != nil {
+			return err
+		}
+		*totalRows++
+		updateDuckDBLoadProgress(totalRows, estimatedRows, prog, lastUpdate)
+		return nil
+	})
+	return err
+}
+
+func mappingSourceColumn(mapping []flow.FieldMapping, target string) string {
+	for _, item := range mapping {
+		if item.TargetField == target {
+			return item.SourceColumn
+		}
+	}
+	return ""
+}
+
+func columnIndexesForHeaders(columns []string, headerIndex map[string]int) []int {
+	indexes := make([]int, len(columns))
+	for i, col := range columns {
+		if idx, ok := headerIndex[col]; ok {
+			indexes[i] = idx
+		} else {
+			indexes[i] = -1
+		}
+	}
+	return indexes
+}
+
+func isExcelSerialDate(value string) bool {
+	if value == "" {
+		return false
+	}
+	for _, ch := range value {
+		if (ch < '0' || ch > '9') && ch != '.' {
+			return false
+		}
+	}
+	serial, err := strconv.ParseFloat(value, 64)
+	return err == nil && serial >= 20000 && serial <= 80000
+}
+
+func excelRawTimeValue(value string) string {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return value
+	}
+	if isExcelSerialDate(value) {
+		serial, err := strconv.ParseFloat(value, 64)
+		if err == nil {
+			t, err := excelize.ExcelDateToTime(serial, false)
+			if err == nil && !t.IsZero() {
+				return flow.FormatDatetime(t)
+			}
+		}
+	}
+	if _, err := flow.ParseDatetime(value); err == nil {
+		return value
+	}
+	return value
+}
+
+func updateDuckDBLoadProgress(totalRows *int, estimatedRows int, prog *ImportProgress, lastUpdate *time.Time) {
+	if *totalRows%5000 != 0 && time.Since(*lastUpdate) <= time.Second {
+		return
+	}
+	*lastUpdate = time.Now()
+	prog.update(func(p *ImportProgress) {
+		p.RowsParsed = *totalRows
+		if estimatedRows > 0 {
+			p.Percent = *totalRows * 100 / estimatedRows
+			if p.Percent > 99 {
+				p.Percent = 99
+			}
+		}
+		p.updateETA()
+	})
+}
+
+func addCachedColumnValue(colValues map[string]map[string]int, col, val string) {
+	if vals, ok := colValues[col]; ok && len(vals) < maxCachedColumnValues {
+		vals[val]++
+	}
+}
+
+func rowsPerSecond(rows int, duration time.Duration) float64 {
+	seconds := duration.Seconds()
+	if rows <= 0 || seconds <= 0 {
+		return 0
+	}
+	return float64(rows) / seconds
+}
+
+func isExcelPath(path string) bool {
+	ext := strings.ToLower(filepath.Ext(path))
+	return ext == ".xlsx" || ext == ".xlsm" || ext == ".xls"
+}
+
+func (h *Handler) cleanupOldDuckDBTables(ctx context.Context, currentSessionID string) {
+	limit := 20
+	sessions := h.store.List()
+	type sessionInfo struct {
+		id    string
+		table string
+	}
+	var all []sessionInfo
+	for _, s := range sessions {
+		if s.AnalysisTable != "" && s.ID != currentSessionID {
+			all = append(all, sessionInfo{id: s.ID, table: s.AnalysisTable})
+		}
+	}
+	if len(all) <= limit {
+		return
+	}
+	sort.Slice(all, func(i, j int) bool { return all[i].id < all[j].id })
+	for _, s := range all[:len(all)-limit] {
+		if err := h.analysisEngine.DropTable(ctx, s.table); err != nil {
+			h.log.Warn().Err(err).Str("session_id", s.id).Str("table", s.table).Msg("清理旧DuckDB表失败")
+		} else {
+			h.log.Info().Str("session_id", s.id).Str("table", s.table).Msg("已清理旧DuckDB表")
+		}
+		fs, ok := h.store.Get(s.id)
+		if ok {
+			fs.AnalysisTable = ""
+			h.store.Set(s.id, fs)
+		}
+	}
+}
+
+func (h *Handler) finalizeImportProgress(prog *ImportProgress, sessionID string, fileNames []string, totalRows int, columns []string, sample []flow.RawRow, sig string, mapping []flow.FieldMapping) {
+	var mappingRule interface{}
+	if sig != "" {
+		mappingRule = map[string]interface{}{
+			"signature": sig,
+			"mapping":   mapping,
+		}
+	}
+	result := map[string]interface{}{
+		"session_id":   sessionID,
+		"rows":         totalRows,
+		"columns":      columns,
+		"files":        fileNames,
+		"sample":       sample,
+		"mapping_rule": mappingRule,
+	}
+	if fs, ok := h.store.Get(sessionID); ok && fs.ColumnValues != nil {
+		result["column_values"] = fs.ColumnValues
+	}
+	prog.update(func(p *ImportProgress) {
+		p.Status = "done"
+		p.Percent = 100
+		p.RowsParsed = totalRows
+		p.RowsTotal = totalRows
+		p.Result = result
+	})
+}
+
+func duckDBStandardHeaders() []string {
+	return []string{
+		"transaction_time", "payer_name", "payer_account", "payer_id_number",
+		"payee_name", "payee_account", "payee_id_number",
+		"amount_cents", "direction", "summary", "remark",
+		"channel", "transaction_no", "source_file",
+	}
+}
+
+func duckDBStandardRecord(row flow.StandardRow) []string {
+	return []string{
+		row.TransactionTime,
+		row.PayerName,
+		row.PayerAccount,
+		row.PayerIDNumber,
+		row.PayeeName,
+		row.PayeeAccount,
+		row.PayeeIDNumber,
+		strconv.FormatInt(row.Amount, 10),
+		row.Direction,
+		row.Summary,
+		row.Remark,
+		row.Channel,
+		row.TransactionNo,
+		row.SourceFile,
+	}
+}
+
+func mapDuckDBRowToStandard(row map[string]interface{}) flow.StandardRow {
+	s := flow.StandardRow{}
+	if v, ok := row["transaction_time"].(string); ok {
+		s.TransactionTime = v
+	}
+	if v, ok := row["payer_name"].(string); ok {
+		s.PayerName = v
+	}
+	if v, ok := row["payer_account"].(string); ok {
+		s.PayerAccount = v
+	}
+	if v, ok := row["payer_id_number"].(string); ok {
+		s.PayerIDNumber = v
+	}
+	if v, ok := row["payee_name"].(string); ok {
+		s.PayeeName = v
+	}
+	if v, ok := row["payee_account"].(string); ok {
+		s.PayeeAccount = v
+	}
+	if v, ok := row["payee_id_number"].(string); ok {
+		s.PayeeIDNumber = v
+	}
+	if v, ok := row["amount_cents"].(float64); ok {
+		s.Amount = int64(v)
+	} else if v, ok := row["amount_cents"].(string); ok {
+		if n, err := strconv.ParseInt(v, 10, 64); err == nil {
+			s.Amount = n
+		}
+	}
+	if v, ok := row["direction"].(string); ok {
+		s.Direction = v
+	}
+	if v, ok := row["summary"].(string); ok {
+		s.Summary = v
+	}
+	if v, ok := row["remark"].(string); ok {
+		s.Remark = v
+	}
+	if v, ok := row["channel"].(string); ok {
+		s.Channel = v
+	}
+	if v, ok := row["transaction_no"].(string); ok {
+		s.TransactionNo = v
+	}
+	if v, ok := row["source_file"].(string); ok {
+		s.SourceFile = v
+	}
+	return s
+}
+
+func (h *Handler) queryColumnValueOptionsFromDuckDB(fs *FlowSession, column, searchLower string, limit int) []FlowValueOption {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	escapedTable := fmt.Sprintf(`"%s"`, fs.AnalysisTable)
+	escapedCol := fmt.Sprintf(`"%s"`, column)
+	displayCol := displayNameColumnForValue(fs, column)
+	escapedDisplayCol := ""
+	if displayCol != "" {
+		escapedDisplayCol = fmt.Sprintf(`"%s"`, displayCol)
+	}
+	where := fmt.Sprintf("%s IS NOT NULL AND trim(%s) <> ''", escapedCol, escapedCol)
+	if searchLower != "" {
+		search := quoteDuckDBString(searchLower)
+		if escapedDisplayCol != "" {
+			where += fmt.Sprintf(" AND (contains(lower(%s), %s) OR contains(lower(%s), %s))", escapedCol, search, escapedDisplayCol, search)
+		} else {
+			where += fmt.Sprintf(" AND contains(lower(%s), %s)", escapedCol, search)
+		}
+	}
+	selectName := "NULL AS name"
+	groupBy := escapedCol
+	if escapedDisplayCol != "" {
+		selectName = fmt.Sprintf("min(nullif(trim(%s), '')) AS name", escapedDisplayCol)
+	}
+	sql := fmt.Sprintf("SELECT %s AS value, %s FROM %s WHERE %s GROUP BY %s ORDER BY value LIMIT %d", escapedCol, selectName, escapedTable, where, groupBy, limit)
+	rows, err := h.analysisEngine.ExecSQLJSON(ctx, sql)
+	if err != nil {
+		h.log.Warn().Err(err).Str("table", fs.AnalysisTable).Str("column", column).Str("display_column", displayCol).Msg("DuckDB列值查询失败")
+		return nil
+	}
+	var options []FlowValueOption
+	for _, row := range rows {
+		value := strings.TrimSpace(toString(row["value"]))
+		if value == "" {
+			continue
+		}
+		name := strings.TrimSpace(toString(row["name"]))
+		label := value
+		if name != "" {
+			label = fmt.Sprintf("%s（%s）", value, name)
+		}
+		options = append(options, FlowValueOption{Label: label, Value: value})
+	}
+	return options
+}
+
+func valuesToOptions(values []string) []FlowValueOption {
+	options := make([]FlowValueOption, 0, len(values))
+	for _, value := range values {
+		value = strings.TrimSpace(value)
+		if value != "" {
+			options = append(options, FlowValueOption{Label: value, Value: value})
+		}
+	}
+	return options
+}
+
+func optionValues(options []FlowValueOption) []string {
+	values := make([]string, 0, len(options))
+	for _, option := range options {
+		if option.Value != "" {
+			values = append(values, option.Value)
+		}
+	}
+	return values
+}
+
+func displayNameColumnForValue(fs *FlowSession, column string) string {
+	if fs == nil {
+		return ""
+	}
+	if isSameRawColumn(column, mappingSourceColumn(fs.Mapping, "付款方账号")) || isSourceAccountColumnName(column) {
+		return firstExistingColumn(fs.Columns, mappingSourceColumn(fs.Mapping, "付款方户名"), "交易方户名", "付款方户名", "主体户名", "主体名称")
+	}
+	return ""
+}
+
+func isSameRawColumn(a, b string) bool {
+	return normalizeRawColumnName(a) != "" && normalizeRawColumnName(a) == normalizeRawColumnName(b)
+}
+
+func isSourceAccountColumnName(column string) bool {
+	switch normalizeRawColumnName(column) {
+	case "交易方账户", "交易方账号", "交易账号", "交易卡号", "主体账号", "主体账户", "主体卡号", "付款方账号":
+		return true
+	default:
+		return false
+	}
+}
+
+func firstExistingColumn(columns []string, candidates ...string) string {
+	for _, candidate := range candidates {
+		candidate = normalizeRawColumnName(candidate)
+		if candidate == "" {
+			continue
+		}
+		for _, column := range columns {
+			if normalizeRawColumnName(column) == candidate {
+				return column
+			}
+		}
+	}
+	return ""
+}
+
+func quoteDuckDBString(s string) string {
+	return `'` + strings.ReplaceAll(strings.ReplaceAll(s, "\\", "/"), `'`, `''`) + `'`
 }
 
 func cloneRawRow(row flow.RawRow) flow.RawRow {
@@ -660,6 +1365,44 @@ func (h *Handler) HandleFlowEdgeDetail(c *gin.Context) {
 		return
 	}
 
+	if h.analysisEngine != nil && h.analysisEngine.Available() && fs.AnalysisTable != "" {
+		result, totalAmount, totalRows := h.queryEdgeDetailFromDuckDB(fs, edgeMapping, filterPayload, payload.Source, payload.Target, payload.Limit)
+		if result != nil {
+			columns := extractEdgeDetailColumns(result, fs.Columns)
+			if totalAmount == 0 {
+				for _, row := range result {
+					if v, ok := row["交易金额"]; ok {
+						if s, ok := v.(float64); ok {
+							totalAmount += s
+						}
+					}
+				}
+			}
+			returnedRows := totalRows
+			truncated := false
+			if payload.Limit > 0 && totalRows > payload.Limit {
+				returnedRows = payload.Limit
+				truncated = true
+			}
+			resultRows := result
+			if truncated {
+				resultRows = result[:returnedRows]
+			}
+			c.JSON(200, gin.H{
+				"job_id":        payload.SessionID,
+				"source":        payload.Source,
+				"target":        payload.Target,
+				"total_rows":    totalRows,
+				"returned_rows": returnedRows,
+				"amount":        totalAmount,
+				"columns":       columns,
+				"rows":          resultRows,
+				"truncated":     truncated,
+			})
+			return
+		}
+	}
+
 	var result []map[string]interface{}
 	var totalAmount float64
 	totalRows := 0
@@ -876,6 +1619,50 @@ func (h *Handler) scanEdgeDetailRows(fs *FlowSession, mapping []flow.FieldMappin
 	return result, totalAmount, totalRows
 }
 
+func (h *Handler) queryEdgeDetailFromDuckDB(fs *FlowSession, mapping []flow.FieldMapping, filterPayload map[string]interface{}, sourceID, targetID string, limit int) ([]map[string]interface{}, float64, int) {
+	if limit <= 0 {
+		limit = defaultEdgeDetailLimit
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+
+	escapedTable := fmt.Sprintf(`"%s"`, fs.AnalysisTable)
+	sql := fmt.Sprintf("SELECT * FROM %s", escapedTable)
+	rows, err := h.analysisEngine.ExecSQLJSON(ctx, sql)
+	if err != nil || len(rows) == 0 {
+		h.log.Warn().Err(err).Str("session_id", fs.ID).Str("table", fs.AnalysisTable).Msg("DuckDB边详情查询失败，回退到文件扫描")
+		return nil, 0, 0
+	}
+
+	var result []map[string]interface{}
+	var totalAmount float64
+	totalRows := 0
+
+	for _, duckRow := range rows {
+		raw := duckRowToRawRow(duckRow)
+		row, err := flow.StandardizeRow(raw, mapping, "")
+		if err != nil {
+			continue
+		}
+		row.Direction = h.directionStore.Normalize(row.Direction)
+		if !matchStandardRow(row, filterPayload) {
+			continue
+		}
+		source, target := flowEndpoints(row)
+		if source != sourceID || target != targetID {
+			continue
+		}
+		totalRows++
+		totalAmount += flow.FormatAmount(row.Amount)
+		if len(result) < limit {
+			result = append(result, edgeDetailRowMap(row, source, target))
+		}
+	}
+
+	return result, totalAmount, totalRows
+}
+
 // ========== POST /api/flow/values ==========
 
 func (h *Handler) HandleFlowValues(c *gin.Context) {
@@ -898,11 +1685,26 @@ func (h *Handler) HandleFlowValues(c *gin.Context) {
 		c.JSON(404, gin.H{"detail": "会话不存在"})
 		return
 	}
-	if payload.Limit <= 0 || payload.Limit > 1000 {
-		payload.Limit = 300
+	if payload.Limit <= 0 {
+		payload.Limit = 2000
+	}
+	if payload.Limit > 5000 {
+		payload.Limit = 5000
 	}
 
 	searchLower := strings.ToLower(strings.TrimSpace(payload.Search))
+
+	if h.analysisEngine != nil && h.analysisEngine.Available() {
+		if fs.AnalysisTable != "" {
+			options := h.queryColumnValueOptionsFromDuckDB(fs, payload.Column, searchLower, payload.Limit)
+			if len(options) > 0 {
+				c.JSON(200, gin.H{"values": optionValues(options), "options": options, "session_id": payload.SessionID, "duckdb": true})
+				return
+			}
+		}
+		c.JSON(200, gin.H{"values": []string{}, "options": []FlowValueOption{}, "session_id": payload.SessionID})
+		return
+	}
 
 	if cached, ok := cachedColumnValues(fs.ColumnValues, payload.Column); ok {
 		var values []string
@@ -915,11 +1717,11 @@ func (h *Handler) HandleFlowValues(c *gin.Context) {
 			}
 		}
 		if searchLower != "" && len(values) > 0 {
-			c.JSON(200, gin.H{"values": values, "session_id": payload.SessionID, "cached": true})
+			c.JSON(200, gin.H{"values": values, "options": valuesToOptions(values), "session_id": payload.SessionID, "cached": true})
 			return
 		}
 		if searchLower == "" && (len(values) >= payload.Limit || len(fs.FilePaths) == 0) {
-			c.JSON(200, gin.H{"values": values, "session_id": payload.SessionID, "cached": true})
+			c.JSON(200, gin.H{"values": values, "options": valuesToOptions(values), "session_id": payload.SessionID, "cached": true})
 			return
 		}
 	}
@@ -930,19 +1732,20 @@ func (h *Handler) HandleFlowValues(c *gin.Context) {
 			if searchLower == "" {
 				cacheColumnValuesForColumn(h, payload.SessionID, payload.Column, values)
 			}
-			c.JSON(200, gin.H{"values": values, "session_id": payload.SessionID})
+			c.JSON(200, gin.H{"values": values, "options": valuesToOptions(values), "session_id": payload.SessionID})
 			return
 		}
 	}
 
 	if len(fs.RawRows) > 0 {
 		values := collectColumnValuesFromRows(fs.RawRows, payload.Column, searchLower, payload.Limit)
-		c.JSON(200, gin.H{"values": values, "session_id": payload.SessionID})
+		c.JSON(200, gin.H{"values": values, "options": valuesToOptions(values), "session_id": payload.SessionID})
 		return
 	}
 
 	c.JSON(200, gin.H{
 		"values":     []string{},
+		"options":    []FlowValueOption{},
 		"session_id": payload.SessionID,
 	})
 }

@@ -19,6 +19,7 @@ import {
 } from './flowMapping';
 
 type ValueOption = { label: string; value: string };
+const FILTER_TOKEN_SEPARATORS = ['、', '，', ',', ' ', '\n', '\t', ';', '；', '|'];
 
 export function FlowFieldFilters(props: {
   datasetSessionId: string;
@@ -74,18 +75,21 @@ export function FlowFieldFilters(props: {
               <span>{config.label}</span>
               <Select
                 key={`source-values-${props.datasetSessionId}-${filter.field}`}
-                mode="multiple"
+                mode="tags"
                 allowClear
                 showSearch
                 maxTagCount="responsive"
                 className="no-wrap-select"
                 placeholder={config.label}
                 value={filter.values}
+                optionLabelProp="label"
+                popupMatchSelectWidth={560}
+                tokenSeparators={FILTER_TOKEN_SEPARATORS}
                 options={options.length ? [{ label: '全选', value: '__ALL__' }, ...options] : options}
-                notFoundContent={rawColumn ? '暂无待选项' : '请先完成字段映射'}
+                notFoundContent={rawColumn ? null : '请先完成字段映射'}
                 onFocus={() => props.onLoadSourceFilterValues(filter.field)}
                 onSearch={(value) => props.onLoadSourceFilterValues(filter.field, value)}
-                onChange={(values) => props.onUpdateSourceFilterValues(filter.field, resolveAllSelection(values, options))}
+                onChange={(values) => props.onUpdateSourceFilterValues(filter.field, resolveAllSelection(splitFilterValues(values), options))}
                 filterOption={false}
               />
               <Button danger size="small" icon={<DeleteOutlined />} onClick={() => props.onRemoveSourceFilter(filter.field)} />
@@ -112,18 +116,21 @@ export function FlowFieldFilters(props: {
               <span>{config.label}</span>
               <Select
                 key={`target-values-${props.datasetSessionId}-${filter.field}`}
-                mode="multiple"
+                mode="tags"
                 allowClear
                 showSearch
                 maxTagCount="responsive"
                 className="no-wrap-select"
                 placeholder={config.label}
                 value={filter.values}
+                optionLabelProp="label"
+                popupMatchSelectWidth={560}
+                tokenSeparators={FILTER_TOKEN_SEPARATORS}
                 options={options.length ? [{ label: '全选', value: '__ALL__' }, ...options] : options}
-                notFoundContent={rawColumn ? '暂无待选项' : '请先完成字段映射'}
+                notFoundContent={rawColumn ? null : '请先完成字段映射'}
                 onFocus={() => props.onLoadTargetFilterValues(filter.field)}
                 onSearch={(value) => props.onLoadTargetFilterValues(filter.field, value)}
-                onChange={(values) => props.onUpdateTargetFilterValues(filter.field, resolveAllSelection(values, options))}
+                onChange={(values) => props.onUpdateTargetFilterValues(filter.field, resolveAllSelection(splitFilterValues(values), options))}
                 filterOption={false}
               />
               <Button danger size="small" icon={<DeleteOutlined />} onClick={() => props.onRemoveTargetFilter(filter.field)} />
@@ -150,18 +157,20 @@ export function FlowFieldFilters(props: {
               <span>{config.label}</span>
               <Select
                 key={`detail-values-${props.datasetSessionId}-${filter.field}`}
-                mode="multiple"
+                mode="tags"
                 allowClear
                 showSearch
                 maxTagCount="responsive"
                 className="no-wrap-select"
                 placeholder={config.label}
                 value={filter.values}
+                optionLabelProp="label"
+                popupMatchSelectWidth={560}
+                tokenSeparators={FILTER_TOKEN_SEPARATORS}
                 options={options.length ? [{ label: '全选', value: '__ALL__' }, ...options] : options}
-                notFoundContent="暂无待选项"
                 onFocus={() => props.onLoadDetailFilterValues(filter.field)}
                 onSearch={(value) => props.onLoadDetailFilterValues(filter.field, value)}
-                onChange={(values) => props.onUpdateDetailFilterValues(filter.field, resolveAllSelection(values, options))}
+                onChange={(values) => props.onUpdateDetailFilterValues(filter.field, resolveAllSelection(splitFilterValues(values), options))}
                 filterOption={false}
               />
               <Button danger size="small" icon={<DeleteOutlined />} onClick={() => props.onRemoveDetailFilter(filter.field)} />
@@ -176,4 +185,18 @@ export function FlowFieldFilters(props: {
 function resolveAllSelection(values: string[], options: ValueOption[]) {
   if (!values.includes('__ALL__')) return values;
   return options.map((option) => option.value);
+}
+
+function splitFilterValues(values: string[]) {
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const value of values) {
+    for (const item of value.split(/[、，,\s;；|]+/)) {
+      const cleaned = item.trim();
+      if (!cleaned || seen.has(cleaned)) continue;
+      seen.add(cleaned);
+      result.push(cleaned);
+    }
+  }
+  return result;
 }

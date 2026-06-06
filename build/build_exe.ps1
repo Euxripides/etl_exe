@@ -159,7 +159,7 @@ Invoke-Step "Copy runtime files" {
     if (Test-Path -LiteralPath (Join-Path $DuckDBSource "duckdb.exe")) {
         $DuckDBDest = Join-Path $DistDir "tools\duckdb"
         New-Item -ItemType Directory -Path $DuckDBDest -Force | Out-Null
-        Copy-Item -LiteralPath (Join-Path $DuckDBSource "duckdb.exe") -Destination $DuckDBDest -Force
+        Copy-Item -Path (Join-Path $DuckDBSource "*") -Destination $DuckDBDest -Recurse -Force
     } else {
         Write-Host "DuckDB CLI not found at tools\duckdb\duckdb.exe; analysis plane will report unavailable until bundled."
     }
