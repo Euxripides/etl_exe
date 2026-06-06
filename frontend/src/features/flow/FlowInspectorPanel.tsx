@@ -598,7 +598,7 @@ export function FlowInspectorPanel(props: FlowInspectorPanelProps) {
 
 
 
-                      canAppend={Boolean(0)}
+                      canAppend={canAppend}
 
 
 

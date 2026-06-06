@@ -42,6 +42,11 @@ logs/
 *.dll
 *.pdb
 
+# Data files
+*.xlsx
+*.xls
+data/
+
 # Databases
 *.db
 *.sqlite
