@@ -25,7 +25,8 @@
   pointer-events: none;
 }
 .flow-node strong,
-.flow-node span {
+.flow-node span,
+.flow-node code {
   display: block;
 }
 .flow-node span {
@@ -141,6 +142,18 @@
   font-size: 12px;
   font-weight: 500;
   line-height: 1.35;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  pointer-events: auto !important;
+}
+.flow-entity code {
+  width: fit-content;
+  max-width: 220px;
+  color: #0f172a;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+  font-size: 11px;
+  line-height: 1.25;
   white-space: normal;
   overflow-wrap: anywhere;
   word-break: break-word;

@@ -902,26 +902,27 @@ func (h *Handler) queryColumnValueOptionsFromDuckDB(fs *FlowSession, column, sea
 	defer cancel()
 	escapedTable := fmt.Sprintf(`"%s"`, fs.AnalysisTable)
 	escapedCol := fmt.Sprintf(`"%s"`, column)
+	valueExpr := fmt.Sprintf("TRIM(CAST(%s AS VARCHAR))", escapedCol)
 	displayCol := displayNameColumnForValue(fs, column)
-	escapedDisplayCol := ""
+	displayExpr := ""
 	if displayCol != "" {
-		escapedDisplayCol = fmt.Sprintf(`"%s"`, displayCol)
+		displayExpr = fmt.Sprintf("TRIM(CAST(%s AS VARCHAR))", fmt.Sprintf(`"%s"`, displayCol))
 	}
-	where := fmt.Sprintf("%s IS NOT NULL AND trim(%s) <> ''", escapedCol, escapedCol)
+	where := fmt.Sprintf("%s IS NOT NULL AND %s <> ''", valueExpr, valueExpr)
 	if searchLower != "" {
 		search := quoteDuckDBString(searchLower)
-		if escapedDisplayCol != "" {
-			where += fmt.Sprintf(" AND (contains(lower(%s), %s) OR contains(lower(%s), %s))", escapedCol, search, escapedDisplayCol, search)
+		if displayExpr != "" {
+			where += fmt.Sprintf(" AND (contains(lower(%s), %s) OR contains(lower(%s), %s))", valueExpr, search, displayExpr, search)
 		} else {
-			where += fmt.Sprintf(" AND contains(lower(%s), %s)", escapedCol, search)
+			where += fmt.Sprintf(" AND contains(lower(%s), %s)", valueExpr, search)
 		}
 	}
 	selectName := "NULL AS name"
-	groupBy := escapedCol
-	if escapedDisplayCol != "" {
-		selectName = fmt.Sprintf("min(nullif(trim(%s), '')) AS name", escapedDisplayCol)
+	groupBy := valueExpr
+	if displayExpr != "" {
+		selectName = fmt.Sprintf("min(nullif(%s, '')) AS name", displayExpr)
 	}
-	sql := fmt.Sprintf("SELECT %s AS value, %s FROM %s WHERE %s GROUP BY %s ORDER BY value LIMIT %d", escapedCol, selectName, escapedTable, where, groupBy, limit)
+	sql := fmt.Sprintf("SELECT %s AS value, %s FROM %s WHERE %s GROUP BY %s ORDER BY value LIMIT %d", valueExpr, selectName, escapedTable, where, groupBy, limit)
 	rows, err := h.analysisEngine.ExecSQLJSON(ctx, sql)
 	if err != nil {
 		h.log.Warn().Err(err).Str("table", fs.AnalysisTable).Str("column", column).Str("display_column", displayCol).Msg("DuckDB列值查询失败")
@@ -1627,12 +1628,48 @@ func (h *Handler) queryEdgeDetailFromDuckDB(fs *FlowSession, mapping []flow.Fiel
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 
-	escapedTable := fmt.Sprintf(`"%s"`, fs.AnalysisTable)
-	sql := fmt.Sprintf("SELECT * FROM %s", escapedTable)
+	q := newDuckDBGraphQuery(fs.AnalysisTable, fs.Columns, mapping, filterPayload, h.directionStore)
+	if q == nil {
+		return nil, 0, 0
+	}
+	where := q.whereClause()
+	amountExpr := fmt.Sprintf("TRY_CAST(%s AS DOUBLE)", q.quote(q.amountCol))
+	sql := fmt.Sprintf(`
+		WITH filtered AS (
+			SELECT
+				*,
+				%s AS __flow_source,
+				%s AS __flow_target,
+				%s AS __flow_amount
+			FROM %s
+			%s
+		),
+		matched AS (
+			SELECT *
+			FROM filtered
+			WHERE __flow_source = %s AND __flow_target = %s
+		)
+		SELECT
+			*,
+			COUNT(*) OVER() AS __detail_total_rows,
+			COALESCE(SUM(__flow_amount) OVER(), 0) AS __detail_total_amount
+		FROM matched
+		LIMIT %d
+	`, q.caseByDirection(q.sourceExpr(), q.targetExpr()),
+		q.caseByDirection(q.targetExpr(), q.sourceExpr()),
+		amountExpr,
+		q.quote(q.tableName),
+		where,
+		quoteDuckDBString(flow.CleanText(sourceID)),
+		quoteDuckDBString(flow.CleanText(targetID)),
+		limit)
 	rows, err := h.analysisEngine.ExecSQLJSON(ctx, sql)
-	if err != nil || len(rows) == 0 {
+	if err != nil {
 		h.log.Warn().Err(err).Str("session_id", fs.ID).Str("table", fs.AnalysisTable).Msg("DuckDB边详情查询失败，回退到文件扫描")
 		return nil, 0, 0
+	}
+	if len(rows) == 0 {
+		return []map[string]interface{}{}, 0, 0
 	}
 
 	var result []map[string]interface{}
@@ -1640,27 +1677,30 @@ func (h *Handler) queryEdgeDetailFromDuckDB(fs *FlowSession, mapping []flow.Fiel
 	totalRows := 0
 
 	for _, duckRow := range rows {
+		if totalRows == 0 {
+			totalRows = getInt(duckRow, "__detail_total_rows")
+			totalAmount = getFloat(duckRow, "__detail_total_amount")
+		}
 		raw := duckRowToRawRow(duckRow)
+		dropInternalDuckDBColumns(raw)
 		row, err := flow.StandardizeRow(raw, mapping, "")
 		if err != nil {
 			continue
 		}
 		row.Direction = h.directionStore.Normalize(row.Direction)
-		if !matchStandardRow(row, filterPayload) {
-			continue
-		}
 		source, target := flowEndpoints(row)
-		if source != sourceID || target != targetID {
-			continue
-		}
-		totalRows++
-		totalAmount += flow.FormatAmount(row.Amount)
-		if len(result) < limit {
-			result = append(result, edgeDetailRowMap(row, source, target))
-		}
+		result = append(result, edgeDetailRowMap(row, source, target))
 	}
 
 	return result, totalAmount, totalRows
+}
+
+func dropInternalDuckDBColumns(row flow.RawRow) {
+	for key := range row {
+		if strings.HasPrefix(key, "__flow_") || strings.HasPrefix(key, "__detail_") {
+			delete(row, key)
+		}
+	}
 }
 
 // ========== POST /api/flow/values ==========
@@ -2161,7 +2201,11 @@ func matchDetailFilters(row flow.StandardRow, payload map[string]interface{}) bo
 			continue
 		}
 		candidates := sideFilterCandidates(row, strings.TrimSpace(column), strings.TrimSpace(rawColumn), true)
-		if len(candidates) == 0 || !anyCandidateMatches(candidates, values) {
+		matched := anyCandidateMatches(candidates, values)
+		if detailFilterMatchMode(f) == "fuzzy" && detailFilterAllowsFuzzy(column, rawColumn) {
+			matched = anyCandidateContains(candidates, values)
+		}
+		if len(candidates) == 0 || !matched {
 			return false
 		}
 	}

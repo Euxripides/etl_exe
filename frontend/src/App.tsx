@@ -274,6 +274,19 @@ function MainApp() {
           onLoadHistory={flowOps.loadHistoryGraph}
           selectedNode={flowOps.selectedNode}
           onCloseNodeDetail={() => flowOps.setSelectedNode(null)}
+          tagInput={flowOps.tagInput}
+          onTagInputChange={flowOps.setTagInput}
+          onSaveTag={flowOps.saveTag}
+          featureInput={flowOps.featureInput}
+          onFeatureInputChange={flowOps.setFeatureInput}
+          onSaveFeature={flowOps.saveFeature}
+          onDeleteFeature={flowOps.deleteFeature}
+          onDeleteSelectedNode={flowOps.deleteSelectedNode}
+          onChangeSelectedNodeKind={flowOps.changeSelectedNodeKind}
+          nodeConnectionForm={flowOps.nodeConnectionForm}
+          nodeOutgoingEnabled={flowOps.nodeOutgoingEnabled}
+          nodeIncomingEnabled={flowOps.nodeIncomingEnabled}
+          onCreateSelectedNodeConnections={flowOps.createSelectedNodeConnections}
           addNodeOpen={flowOps.addNodeOpen}
           onCloseAddNode={() => flowOps.setAddNodeOpen(false)}
           directionRulePending={flowOps.directionRulePending}

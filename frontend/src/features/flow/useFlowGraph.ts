@@ -83,29 +83,19 @@ export function useFlowGraph(params: UseFlowGraphParams) {
   const maxAmount = useMemo(() => Math.ceil(Math.max(0, ...edges.map((edge) => getEdgeAmount(edge)))), [edges]);
   const effectiveMinAmount = Math.min(minAmount, maxAmount || 0);
 
-  const subjectOptions = useMemo(
-
-    () =>
-
-      nodes.map((node) => ({
-
-        value: node.id,
-
-        label: String((node.data as any).entityLabel ?? node.id),
-
-      })),
-
-    [nodes],
-
-  );
-
-  const nodeLabels = useMemo(
-
-    () => new Map(nodes.map((node) => [node.id, String(node.data.entityLabel ?? node.id)])),
-
-    [nodes],
-
-  );
+  const subjectOptions = useMemo(
+    () =>
+      nodes.map((node) => ({
+        value: node.id,
+        label: nodeDisplayText(node),
+      })),
+    [nodes],
+  );
+
+  const nodeLabels = useMemo(
+    () => new Map(nodes.map((node) => [node.id, nodeDisplayText(node)])),
+    [nodes],
+  );
 
   const latestEdgeTime = useMemo(() => Math.max(0, ...edges.map((edge) => getEdgeTime(edge, 'last'))), [edges]);
 
@@ -350,13 +340,13 @@ export function useFlowGraph(params: UseFlowGraphParams) {
 
     for (const node of visibleGraph.nodes) {
 
-      stats.set(node.id, {
-
-        id: node.id,
-
-        label: String((node.data as Record<string, unknown>).entityLabel ?? node.id),
-
-        amount: 0,
+      stats.set(node.id, {
+
+        id: node.id,
+
+        label: nodeDisplayText(node),
+
+        amount: 0,
 
         tx_count: 0,
 
@@ -488,6 +478,14 @@ function buildDataPenetrationState(edges: ReactFlowEdge[], expandedNodeIds: stri
   }
 
   return { visibleEdgeIds, canExpandNodeIds, canCollapseNodeIds };
+}
+
+function nodeDisplayText(node: ReactFlowNode) {
+  const data = node.data as Record<string, unknown>;
+  const accountName = String(data.accountName ?? '').trim();
+  const accountNo = String(data.accountNo ?? '').trim();
+  if (accountName && accountNo) return `${accountName} ${accountNo}`;
+  return accountName || accountNo || String(data.entityLabel ?? node.id);
 }
 
 function visibleIncomingTimes(edges: ReactFlowEdge[], visibleEdgeIds: Set<string>) {

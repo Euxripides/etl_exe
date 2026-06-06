@@ -17,22 +17,25 @@ export function buildFlowElements(
   const offset = options.offset ?? { x: 0, y: 0 };
   const positions = layoutFlowGraph(graph);
   const nodes = graph.nodes.map((item) => {
-    const entityKind = detectEntityKind(item.role, item.label);
+    const accountNo = item.account_no || (/^\d{8,}$/.test(String(item.id)) ? String(item.id) : undefined);
+    const accountName = item.account_name || (accountNo && item.label !== item.id ? item.label : undefined);
+    const displayLabel = accountName || '';
+    const entityKind = detectEntityKind(item.role, accountNo || item.id || item.label);
     const position = positions.get(item.id) ?? { x: 120, y: 120 };
     return {
       id: scopedGraphId(layerId, item.id),
       position: { x: position.x + offset.x, y: position.y + offset.y },
       type: 'flowEntity',
       data: {
-        entityLabel: item.label,
+        entityLabel: displayLabel || accountNo || item.label || item.id,
         rawEntityId: item.id,
-        accountNo: item.account_no,
-        accountName: item.account_name,
+        accountNo,
+        accountName,
         idNumber: item.id_number,
         graphLayerId: layerId,
         graphLayerLabel: options.layerLabel,
         entityKind,
-        label: renderFlowNodeLabel(item.label, item.tags, entityKind),
+        label: renderFlowNodeLabel(displayLabel, item.tags, entityKind, accountNo),
         tags: item.tags ?? [],
       },
       className: `flow-node ${item.role}`,

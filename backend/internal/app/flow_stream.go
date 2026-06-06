@@ -348,7 +348,7 @@ func (h *Handler) buildFlowFromDuckDB(fs *FlowSession, mapping []flow.FieldMappi
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 
-	q := newDuckDBGraphQuery(fs.AnalysisTable, mapping, payload, h.directionStore)
+	q := newDuckDBGraphQuery(fs.AnalysisTable, fs.Columns, mapping, payload, h.directionStore)
 	if q == nil {
 		return nil, nil
 	}
@@ -359,7 +359,7 @@ func (h *Handler) buildFlowFromDuckDB(fs *FlowSession, mapping []flow.FieldMappi
 		h.log.Warn().Err(err).Str("session_id", fs.ID).Msg("DuckDB SQL聚合建边失败，回退到文件读取")
 		return nil, nil
 	}
-	nodes := q.buildNodes(edges, summary)
+	nodes := q.buildNodes(ctx, h.analysisEngine, edges, summary)
 	h.log.Info().
 		Str("session_id", fs.ID).
 		Str("table", fs.AnalysisTable).
@@ -412,25 +412,40 @@ func duckRowToRawRow(row map[string]interface{}) flow.RawRow {
 type duckDBGraphQuery struct {
 	tableName        string
 	maxEdges         int
+	availableColumns map[string]string
 	sourceCol        string
 	sourceAccountCol string
 	sourceIDCol      string
+	sourceLabelCol   string
 	targetCol        string
 	targetAccountCol string
 	targetIDCol      string
+	targetLabelCol   string
 	amountCol        string
 	timeCol          string
 	directionCol     string
+	serialCol        string
+	summaryCol       string
+	remarkCol        string
 	startDate        string
 	endDate          string
 	directions       []string
+	filterPredicates []string
 }
 
-func newDuckDBGraphQuery(tableName string, mapping []flow.FieldMapping, payload map[string]interface{}, ds *flow.DirectionStore) *duckDBGraphQuery {
-	q := &duckDBGraphQuery{tableName: tableName, maxEdges: determineFlowMaxEdges(payload)}
+func newDuckDBGraphQuery(tableName string, columns []string, mapping []flow.FieldMapping, payload map[string]interface{}, ds *flow.DirectionStore) *duckDBGraphQuery {
+	q := &duckDBGraphQuery{
+		tableName:        tableName,
+		maxEdges:         determineFlowMaxEdges(payload),
+		availableColumns: make(map[string]string),
+	}
+	for _, column := range columns {
+		q.addAvailableColumn(column)
+	}
 	m := make(map[string]string)
 	for _, fm := range mapping {
 		m[fm.TargetField] = fm.SourceColumn
+		q.addAvailableColumn(fm.SourceColumn)
 	}
 	q.sourceCol = m["付款方户名"]
 	q.sourceAccountCol = m["付款方账号"]
@@ -441,6 +456,10 @@ func newDuckDBGraphQuery(tableName string, mapping []flow.FieldMapping, payload 
 	q.amountCol = m["交易金额"]
 	q.timeCol = m["交易时间"]
 	q.directionCol = m["收支方向"]
+	q.serialCol = m["交易流水号"]
+	q.summaryCol = m["交易摘要"]
+	q.remarkCol = m["交易备注"]
+	q.overrideColumnsFromPayload(payload)
 	if q.sourceCol == "" && q.sourceAccountCol == "" {
 		q.sourceCol = m["source"]
 		q.sourceAccountCol = m["source_account"]
@@ -474,11 +493,97 @@ func newDuckDBGraphQuery(tableName string, mapping []flow.FieldMapping, payload 
 			}
 		}
 	}
+	q.filterPredicates = q.buildFilterPredicates(payload)
 	return q
 }
 
 func (q *duckDBGraphQuery) quote(s string) string {
 	return fmt.Sprintf(`"%s"`, s)
+}
+
+func (q *duckDBGraphQuery) addAvailableColumn(column string) {
+	column = strings.TrimSpace(column)
+	if column == "" {
+		return
+	}
+	if _, ok := q.availableColumns[column]; !ok {
+		q.availableColumns[column] = column
+	}
+	normalized := normalizeRawColumnName(column)
+	if normalized != "" {
+		q.availableColumns[normalized] = column
+	}
+}
+
+func (q *duckDBGraphQuery) resolveColumn(column string) string {
+	column = strings.TrimSpace(column)
+	if column == "" {
+		return ""
+	}
+	if len(q.availableColumns) == 0 {
+		return column
+	}
+	if resolved, ok := q.availableColumns[column]; ok {
+		return resolved
+	}
+	if resolved, ok := q.availableColumns[normalizeRawColumnName(column)]; ok {
+		return resolved
+	}
+	return ""
+}
+
+func (q *duckDBGraphQuery) payloadColumn(payload map[string]interface{}, key string) string {
+	value, _ := payload[key].(string)
+	return q.resolveColumn(value)
+}
+
+func (q *duckDBGraphQuery) overrideColumnsFromPayload(payload map[string]interface{}) {
+	if col := q.payloadColumn(payload, "source_name_column"); col != "" {
+		q.sourceCol = col
+	} else if col := q.payloadColumn(payload, "source_column"); col != "" && q.sourceCol == "" {
+		q.sourceCol = col
+	}
+	if col := q.payloadColumn(payload, "source_account_column"); col != "" {
+		q.sourceAccountCol = col
+	}
+	if col := q.payloadColumn(payload, "source_id_column"); col != "" {
+		q.sourceIDCol = col
+	}
+	if col := q.payloadColumn(payload, "source_label_column"); col != "" {
+		q.sourceLabelCol = col
+	}
+	if col := q.payloadColumn(payload, "target_name_column"); col != "" {
+		q.targetCol = col
+	} else if col := q.payloadColumn(payload, "target_column"); col != "" && q.targetCol == "" {
+		q.targetCol = col
+	}
+	if col := q.payloadColumn(payload, "target_card_column"); col != "" {
+		q.targetAccountCol = col
+	}
+	if col := q.payloadColumn(payload, "target_id_column"); col != "" {
+		q.targetIDCol = col
+	}
+	if col := q.payloadColumn(payload, "target_label_column"); col != "" {
+		q.targetLabelCol = col
+	}
+	if col := q.payloadColumn(payload, "amount_column"); col != "" {
+		q.amountCol = col
+	}
+	if col := q.payloadColumn(payload, "time_column"); col != "" {
+		q.timeCol = col
+	}
+	if col := q.payloadColumn(payload, "direction_column"); col != "" {
+		q.directionCol = col
+	}
+	if col := q.payloadColumn(payload, "serial_column"); col != "" {
+		q.serialCol = col
+	}
+	if col := q.payloadColumn(payload, "summary_column"); col != "" {
+		q.summaryCol = col
+	}
+	if col := q.payloadColumn(payload, "remark_column"); col != "" {
+		q.remarkCol = col
+	}
 }
 
 func (q *duckDBGraphQuery) sourceExpr() string {
@@ -495,7 +600,7 @@ func (q *duckDBGraphQuery) coalesceExpr(cols []string) string {
 	var parts []string
 	for _, c := range cols {
 		if c != "" {
-			parts = append(parts, fmt.Sprintf("NULLIF(TRIM(%s), '')", q.quote(c)))
+			parts = append(parts, fmt.Sprintf("NULLIF(TRIM(CAST(%s AS VARCHAR)), '')", q.quote(c)))
 		}
 	}
 	if len(parts) == 0 {
@@ -509,24 +614,292 @@ func (q *duckDBGraphQuery) whereClause() string {
 	if len(q.directions) > 0 {
 		var qdirs []string
 		for _, d := range q.directions {
-			qdirs = append(qdirs, fmt.Sprintf("'%s'", strings.ReplaceAll(d, "'", "''")))
+			qdirs = append(qdirs, quoteDuckDBString(strings.TrimSpace(d)))
 		}
-		parts = append(parts, fmt.Sprintf("%s IN (%s)", q.quote(q.directionCol), strings.Join(qdirs, ",")))
+		parts = append(parts, fmt.Sprintf("%s IN (%s)", q.directionExpr(), strings.Join(qdirs, ",")))
 	}
 	if q.startDate != "" {
-		parts = append(parts, fmt.Sprintf("%s >= '%s'", q.quote(q.timeCol), q.startDate))
+		parts = append(parts, fmt.Sprintf("%s >= %s", q.quote(q.timeCol), quoteDuckDBString(flowStartBound(q.startDate))))
 	}
 	if q.endDate != "" {
-		parts = append(parts, fmt.Sprintf("%s <= '%s'", q.quote(q.timeCol), q.endDate))
+		parts = append(parts, fmt.Sprintf("%s <= %s", q.quote(q.timeCol), quoteDuckDBString(flowEndBound(q.endDate))))
 	}
+	parts = append(parts, q.filterPredicates...)
 	if len(parts) == 0 {
 		return ""
 	}
 	return "WHERE " + strings.Join(parts, " AND ")
 }
 
+func (q *duckDBGraphQuery) buildFilterPredicates(payload map[string]interface{}) []string {
+	var predicates []string
+	predicates = append(predicates, q.sideFilterPredicates(payload, "source_filters", true)...)
+	predicates = append(predicates, q.sideFilterPredicates(payload, "target_filters", false)...)
+	predicates = append(predicates, q.detailFilterPredicates(payload)...)
+	if values := stringValuesFromPayload(payload["source_values"]); !payloadFiltersHaveValues(payload["source_filters"]) && len(values) > 0 {
+		if pred := q.valuesPredicate(q.flowSideExprs(true), values); pred != "" {
+			predicates = append(predicates, pred)
+		}
+	}
+	if values := stringValuesFromPayload(payload["target_values"]); !payloadFiltersHaveValues(payload["target_filters"]) && len(values) > 0 {
+		if pred := q.valuesPredicate(q.flowSideExprs(false), values); pred != "" {
+			predicates = append(predicates, pred)
+		}
+	}
+	if values := stringValuesFromPayload(payload["source_label_values"]); len(values) > 0 {
+		if pred := q.valuesPredicate(q.labelExprs(true), values); pred != "" {
+			predicates = append(predicates, pred)
+		}
+	}
+	if values := stringValuesFromPayload(payload["target_label_values"]); len(values) > 0 {
+		if pred := q.valuesPredicate(q.labelExprs(false), values); pred != "" {
+			predicates = append(predicates, pred)
+		}
+	}
+	return predicates
+}
+
+func (q *duckDBGraphQuery) sideFilterPredicates(payload map[string]interface{}, key string, sourceSide bool) []string {
+	items, _ := payload[key].([]interface{})
+	items = q.prioritizeAccountFilterItems(items, sourceSide)
+	var predicates []string
+	for _, item := range items {
+		entry, ok := item.(map[string]interface{})
+		if !ok {
+			continue
+		}
+		values := filterEntryValues(entry)
+		if len(values) == 0 {
+			continue
+		}
+		column, _ := entry["column"].(string)
+		rawColumn, _ := entry["raw_column"].(string)
+		exprs := q.filterEntryExprs(strings.TrimSpace(column), strings.TrimSpace(rawColumn), sourceSide)
+		if pred := q.valuesPredicate(exprs, values); pred != "" {
+			predicates = append(predicates, pred)
+		}
+	}
+	return predicates
+}
+
+func (q *duckDBGraphQuery) prioritizeAccountFilterItems(items []interface{}, sourceSide bool) []interface{} {
+	var accountItems []interface{}
+	for _, item := range items {
+		entry, ok := item.(map[string]interface{})
+		if !ok || len(filterEntryValues(entry)) == 0 {
+			continue
+		}
+		column, _ := entry["column"].(string)
+		rawColumn, _ := entry["raw_column"].(string)
+		if q.isAccountFilterColumn(column, rawColumn, sourceSide) {
+			accountItems = append(accountItems, item)
+		}
+	}
+	if len(accountItems) > 0 {
+		return accountItems
+	}
+	return items
+}
+
+func (q *duckDBGraphQuery) isAccountFilterColumn(column, rawColumn string, sourceSide bool) bool {
+	accountCol := q.sourceAccountCol
+	names := []string{"交易账号", "交易方账户", "交易方账号", "交易卡号", "主体账号", "主体账户", "主体卡号", "付款方账号"}
+	if !sourceSide {
+		accountCol = q.targetAccountCol
+		names = []string{"交易对手账卡号", "对手账卡号", "对手账号", "对方账号", "对手卡号", "对方卡号", "收款方账号", "付款方账号"}
+	}
+	for _, candidate := range []string{column, rawColumn} {
+		normalized := normalizeRawColumnName(candidate)
+		if normalized == "" {
+			continue
+		}
+		if accountCol != "" && normalized == normalizeRawColumnName(accountCol) {
+			return true
+		}
+		for _, name := range names {
+			if normalized == normalizeRawColumnName(name) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (q *duckDBGraphQuery) detailFilterPredicates(payload map[string]interface{}) []string {
+	items, _ := payload["detail_filters"].([]interface{})
+	var predicates []string
+	for _, item := range items {
+		entry, ok := item.(map[string]interface{})
+		if !ok {
+			continue
+		}
+		values := filterEntryValues(entry)
+		if len(values) == 0 {
+			continue
+		}
+		column, _ := entry["column"].(string)
+		rawColumn, _ := entry["raw_column"].(string)
+		exprs := q.detailFilterExprs(strings.TrimSpace(column), strings.TrimSpace(rawColumn))
+		var pred string
+		if detailFilterMatchMode(entry) == "fuzzy" && detailFilterAllowsFuzzy(column, rawColumn) {
+			pred = q.containsPredicate(exprs, values)
+		} else {
+			pred = q.valuesPredicate(exprs, values)
+		}
+		if pred != "" {
+			predicates = append(predicates, pred)
+		}
+	}
+	return predicates
+}
+
+func (q *duckDBGraphQuery) filterEntryExprs(column, rawColumn string, sourceSide bool) []string {
+	var exprs []string
+	addColumn := func(column string) {
+		if resolved := q.resolveColumn(column); resolved != "" {
+			exprs = append(exprs, q.trimExpr(resolved))
+		}
+	}
+	if column != "" && column != "source" && column != "target" {
+		addColumn(column)
+	}
+	if rawColumn != "" && rawColumn != column {
+		addColumn(rawColumn)
+	}
+	if len(exprs) > 0 {
+		return uniqueStrings(exprs)
+	}
+	return q.flowSideExprs(sourceSide)
+}
+
+func (q *duckDBGraphQuery) detailFilterExprs(column, rawColumn string) []string {
+	var exprs []string
+	for _, candidate := range []string{rawColumn, column} {
+		if resolved := q.resolveColumn(candidate); resolved != "" {
+			exprs = append(exprs, q.trimExpr(resolved))
+		}
+	}
+	if len(exprs) > 0 {
+		return uniqueStrings(exprs)
+	}
+	switch normalizeRawColumnName(column) {
+	case "交易流水号":
+		return q.columnExprs(q.serialCol)
+	case "交易摘要", "摘要说明", "摘要":
+		return q.columnExprs(q.summaryCol)
+	case "交易备注", "备注":
+		return q.columnExprs(q.remarkCol)
+	case "交易金额":
+		return q.columnExprs(q.amountCol)
+	case "交易时间":
+		return q.columnExprs(q.timeCol)
+	case "收支方向", "收付标志":
+		return q.columnExprs(q.directionCol)
+	default:
+		return nil
+	}
+}
+
+func (q *duckDBGraphQuery) labelExprs(sourceSide bool) []string {
+	if sourceSide {
+		if q.sourceLabelCol != "" {
+			return q.columnExprs(q.sourceLabelCol)
+		}
+		return q.columnExprs(q.sourceCol)
+	}
+	if q.targetLabelCol != "" {
+		return q.columnExprs(q.targetLabelCol)
+	}
+	return q.columnExprs(q.targetCol)
+}
+
+func (q *duckDBGraphQuery) flowSideExprs(sourceSide bool) []string {
+	if sourceSide {
+		return []string{
+			q.caseByDirection(q.sourceExpr(), q.targetExpr()),
+			q.caseByDirection(q.columnValueExpr(q.sourceAccountCol), q.columnValueExpr(q.targetAccountCol)),
+			q.caseByDirection(q.columnValueExpr(q.sourceCol), q.columnValueExpr(q.targetCol)),
+			q.caseByDirection(q.columnValueExpr(q.sourceIDCol), q.columnValueExpr(q.targetIDCol)),
+		}
+	}
+	return []string{
+		q.caseByDirection(q.targetExpr(), q.sourceExpr()),
+		q.caseByDirection(q.columnValueExpr(q.targetAccountCol), q.columnValueExpr(q.sourceAccountCol)),
+		q.caseByDirection(q.columnValueExpr(q.targetCol), q.columnValueExpr(q.sourceCol)),
+		q.caseByDirection(q.columnValueExpr(q.targetIDCol), q.columnValueExpr(q.sourceIDCol)),
+	}
+}
+
+func (q *duckDBGraphQuery) columnExprs(cols ...string) []string {
+	var exprs []string
+	for _, col := range cols {
+		if col != "" {
+			exprs = append(exprs, q.trimExpr(col))
+		}
+	}
+	return exprs
+}
+
+func (q *duckDBGraphQuery) valuesPredicate(exprs []string, values []string) string {
+	exprs = uniqueStrings(exprs)
+	values = cleanFilterValues(values)
+	if len(exprs) == 0 || len(values) == 0 {
+		return ""
+	}
+	quotedValues := make([]string, 0, len(values))
+	for _, value := range values {
+		quotedValues = append(quotedValues, quoteDuckDBString(value))
+	}
+	var parts []string
+	for _, expr := range exprs {
+		parts = append(parts, fmt.Sprintf("%s IN (%s)", expr, strings.Join(quotedValues, ",")))
+	}
+	return "(" + strings.Join(parts, " OR ") + ")"
+}
+
+func (q *duckDBGraphQuery) containsPredicate(exprs []string, values []string) string {
+	exprs = uniqueStrings(exprs)
+	values = cleanFilterValues(values)
+	if len(exprs) == 0 || len(values) == 0 {
+		return ""
+	}
+	var parts []string
+	for _, expr := range exprs {
+		for _, value := range values {
+			parts = append(parts, fmt.Sprintf("contains(%s, %s)", expr, quoteDuckDBString(value)))
+		}
+	}
+	return "(" + strings.Join(parts, " OR ") + ")"
+}
+
+func (q *duckDBGraphQuery) trimExpr(column string) string {
+	return fmt.Sprintf("TRIM(CAST(%s AS VARCHAR))", q.quote(column))
+}
+
+func (q *duckDBGraphQuery) columnValueExpr(column string) string {
+	if column == "" {
+		return "''"
+	}
+	return q.trimExpr(column)
+}
+
+func (q *duckDBGraphQuery) directionExpr() string {
+	raw := q.columnValueExpr(q.directionCol)
+	lower := fmt.Sprintf("lower(%s)", raw)
+	return fmt.Sprintf(`CASE
+		WHEN %s IN ('进', 'in', 'c', 'credit') OR contains(%s, '收入') OR contains(%s, '存入') OR contains(%s, '转入') OR contains(%s, '贷') THEN '进'
+		WHEN %s IN ('出', 'out', 'd', 'debit') OR contains(%s, '支出') OR contains(%s, '取出') OR contains(%s, '转出') OR contains(%s, '转账') OR contains(%s, '消费') OR contains(%s, '借') THEN '出'
+		ELSE %s
+	END`, lower, lower, lower, lower, lower, lower, lower, lower, lower, lower, lower, lower, raw)
+}
+
+func (q *duckDBGraphQuery) caseByDirection(outExpr, inExpr string) string {
+	dir := q.directionExpr()
+	return fmt.Sprintf("CASE WHEN %s = '出' THEN %s ELSE %s END", dir, outExpr, inExpr)
+}
+
 func (q *duckDBGraphQuery) executeEdgesWithSummary(ctx context.Context, engine *duckdb.Engine) ([]flow.FlowEdge, flow.Summary, error) {
-	dirCol := q.quote(q.directionCol)
+	dirCol := q.directionExpr()
 	amountExpr := fmt.Sprintf("TRY_CAST(%s AS DOUBLE)", q.quote(q.amountCol))
 	timeCol := q.quote(q.timeCol)
 	where := q.whereClause()
@@ -620,7 +993,7 @@ func duckSummaryFromRow(r map[string]interface{}) flow.Summary {
 }
 
 func (q *duckDBGraphQuery) executeSummary(ctx context.Context, engine *duckdb.Engine) flow.Summary {
-	dirCol := q.quote(q.directionCol)
+	dirCol := q.directionExpr()
 	amountExpr := fmt.Sprintf("TRY_CAST(%s AS DOUBLE)", q.quote(q.amountCol))
 	timeCol := q.quote(q.timeCol)
 	where := q.whereClause()
@@ -661,7 +1034,7 @@ func (q *duckDBGraphQuery) executeSummary(ctx context.Context, engine *duckdb.En
 	}
 }
 
-func (q *duckDBGraphQuery) buildNodes(edges []flow.FlowEdge, summary flow.Summary) []flow.FlowNode {
+func (q *duckDBGraphQuery) buildNodes(ctx context.Context, engine *duckdb.Engine, edges []flow.FlowEdge, summary flow.Summary) []flow.FlowNode {
 	nodeMap := make(map[string]*flow.FlowNode)
 	for _, e := range edges {
 		for _, id := range []string{e.Source, e.Target} {
@@ -676,6 +1049,7 @@ func (q *duckDBGraphQuery) buildNodes(edges []flow.FlowEdge, summary flow.Summar
 			}
 		}
 	}
+	q.enrichNodesFromDuckDB(ctx, engine, nodeMap)
 	for _, e := range edges {
 		s := nodeMap[e.Source]
 		t := nodeMap[e.Target]
@@ -713,6 +1087,82 @@ func (q *duckDBGraphQuery) buildNodes(edges []flow.FlowEdge, summary flow.Summar
 	return nodes
 }
 
+func (q *duckDBGraphQuery) enrichNodesFromDuckDB(ctx context.Context, engine *duckdb.Engine, nodeMap map[string]*flow.FlowNode) {
+	if engine == nil || len(nodeMap) == 0 {
+		return
+	}
+	var nodeIDs []string
+	for id := range nodeMap {
+		nodeIDs = append(nodeIDs, id)
+	}
+	sort.Strings(nodeIDs)
+	quotedIDs := make([]string, 0, len(nodeIDs))
+	for _, id := range nodeIDs {
+		quotedIDs = append(quotedIDs, quoteDuckDBString(id))
+	}
+	where := q.whereClause()
+	sql := fmt.Sprintf(`
+		WITH filtered AS (
+			SELECT
+				%s AS src_node,
+				%s AS tgt_node,
+				%s AS src_account,
+				%s AS src_name,
+				%s AS src_id_no,
+				%s AS tgt_account,
+				%s AS tgt_name,
+				%s AS tgt_id_no
+			FROM %s
+			%s
+		),
+		identities AS (
+			SELECT src_node AS node_id, src_account AS account_no, src_name AS account_name, src_id_no AS id_number FROM filtered
+			UNION ALL
+			SELECT tgt_node AS node_id, tgt_account AS account_no, tgt_name AS account_name, tgt_id_no AS id_number FROM filtered
+		)
+		SELECT
+			node_id,
+			MAX(NULLIF(account_no, '')) AS account_no,
+			MAX(NULLIF(account_name, '')) AS account_name,
+			MAX(NULLIF(id_number, '')) AS id_number
+		FROM identities
+		WHERE node_id IN (%s) AND node_id != ''
+		GROUP BY node_id
+	`, q.caseByDirection(q.sourceExpr(), q.targetExpr()),
+		q.caseByDirection(q.targetExpr(), q.sourceExpr()),
+		q.caseByDirection(q.columnValueExpr(q.sourceAccountCol), q.columnValueExpr(q.targetAccountCol)),
+		q.caseByDirection(q.columnValueExpr(q.sourceCol), q.columnValueExpr(q.targetCol)),
+		q.caseByDirection(q.columnValueExpr(q.sourceIDCol), q.columnValueExpr(q.targetIDCol)),
+		q.caseByDirection(q.columnValueExpr(q.targetAccountCol), q.columnValueExpr(q.sourceAccountCol)),
+		q.caseByDirection(q.columnValueExpr(q.targetCol), q.columnValueExpr(q.sourceCol)),
+		q.caseByDirection(q.columnValueExpr(q.targetIDCol), q.columnValueExpr(q.sourceIDCol)),
+		q.quote(q.tableName), where, strings.Join(quotedIDs, ","))
+
+	rows, err := engine.ExecSQLJSON(ctx, sql)
+	if err != nil {
+		return
+	}
+	for _, row := range rows {
+		id := getStr(row, "node_id")
+		node := nodeMap[id]
+		if node == nil {
+			continue
+		}
+		if accountNo := getStr(row, "account_no"); accountNo != "" {
+			node.AccountNo = accountNo
+		}
+		if accountName := getStr(row, "account_name"); accountName != "" {
+			node.AccountName = accountName
+			if node.Label == "" || node.Label == node.ID {
+				node.Label = accountName
+			}
+		}
+		if idNumber := getStr(row, "id_number"); idNumber != "" {
+			node.IDNumber = idNumber
+		}
+	}
+}
+
 func getStr(row map[string]interface{}, key string) string {
 	if v, ok := row[key].(string); ok {
 		return v
@@ -742,6 +1192,78 @@ func getInt(row map[string]interface{}, key string) int {
 		}
 	}
 	return 0
+}
+
+func stringValuesFromPayload(raw interface{}) []string {
+	items, _ := raw.([]interface{})
+	values := make([]string, 0, len(items))
+	for _, item := range items {
+		if s, ok := item.(string); ok {
+			values = append(values, s)
+		}
+	}
+	return values
+}
+
+func payloadFiltersHaveValues(raw interface{}) bool {
+	items, _ := raw.([]interface{})
+	for _, item := range items {
+		entry, ok := item.(map[string]interface{})
+		if !ok {
+			continue
+		}
+		if len(filterEntryValues(entry)) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func cleanFilterValues(values []string) []string {
+	seen := make(map[string]bool)
+	cleaned := make([]string, 0, len(values))
+	for _, value := range values {
+		value = flow.CleanText(value)
+		if value == "" || seen[value] {
+			continue
+		}
+		seen[value] = true
+		cleaned = append(cleaned, value)
+	}
+	return cleaned
+}
+
+func detailFilterMatchMode(entry map[string]interface{}) string {
+	mode, _ := entry["match_mode"].(string)
+	mode = strings.ToLower(strings.TrimSpace(mode))
+	if mode == "fuzzy" {
+		return "fuzzy"
+	}
+	return "exact"
+}
+
+func detailFilterAllowsFuzzy(column, rawColumn string) bool {
+	for _, candidate := range []string{column, rawColumn} {
+		switch normalizeRawColumnName(candidate) {
+		case "摘要说明", "交易摘要", "摘要", "备注", "交易备注":
+			return true
+		}
+	}
+	return false
+}
+
+func uniqueStrings(values []string) []string {
+	seen := make(map[string]bool)
+	unique := make([]string, 0, len(values))
+	for _, value := range values {
+		value = strings.TrimSpace(value)
+		if value == "" || seen[value] {
+			continue
+		}
+		seen[value] = true
+		unique = append(unique, value)
+	}
+	return unique
 }
 
 func determineFlowMaxEdges(payload map[string]interface{}) int {
@@ -912,6 +1434,21 @@ func anyCandidateMatches(candidates, values []string) bool {
 		cleanExpected := flow.CleanText(expected)
 		for _, candidate := range candidates {
 			if flow.CleanText(candidate) == cleanExpected {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func anyCandidateContains(candidates, values []string) bool {
+	for _, expected := range values {
+		cleanExpected := flow.CleanText(expected)
+		if cleanExpected == "" {
+			continue
+		}
+		for _, candidate := range candidates {
+			if strings.Contains(flow.CleanText(candidate), cleanExpected) {
 				return true
 			}
 		}

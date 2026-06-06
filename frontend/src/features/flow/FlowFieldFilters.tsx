@@ -5,6 +5,7 @@ import {
   SOURCE_FILTER_FIELDS,
   TARGET_FILTER_FIELDS,
   type DetailFilterField,
+  type DetailFilterMatchMode,
   type DetailFilterState,
   type SourceFilterField,
   type SourceFilterState,
@@ -42,6 +43,7 @@ export function FlowFieldFilters(props: {
   onAddDetailFilter: (field?: DetailFilterField) => void;
   onLoadDetailFilterValues: (field: DetailFilterField, search?: string) => void;
   onUpdateDetailFilterValues: (field: DetailFilterField, values: string[]) => void;
+  onUpdateDetailFilterMatchMode: (field: DetailFilterField, matchMode: DetailFilterMatchMode) => void;
   onRemoveDetailFilter: (field: DetailFilterField) => void;
 }) {
   const activeSourceFields = new Set(props.sourceFilters.map((filter) => filter.field));
@@ -152,9 +154,19 @@ export function FlowFieldFilters(props: {
           const config = DETAIL_FILTER_FIELDS.find((field) => field.value === filter.field);
           const options = props.detailValueOptionsByField[filter.field] ?? [];
           const rawColumn = resolveDetailFilterRawColumn(filter.field, props.effectiveMapping, props.columns);
+          const supportsMatchMode = detailFilterSupportsMatchMode(filter.field);
           return config && rawColumn ? (
-            <div key={filter.field} className="filter-row">
+            <div key={filter.field} className={`filter-row ${supportsMatchMode ? 'detail-filter-row' : ''}`}>
               <span>{config.label}</span>
+              {supportsMatchMode && (
+                <Select
+                  size="small"
+                  className="match-mode-select"
+                  value={filter.matchMode ?? 'exact'}
+                  options={DETAIL_MATCH_MODE_OPTIONS}
+                  onChange={(value) => props.onUpdateDetailFilterMatchMode(filter.field, value)}
+                />
+              )}
               <Select
                 key={`detail-values-${props.datasetSessionId}-${filter.field}`}
                 mode="tags"
@@ -180,6 +192,15 @@ export function FlowFieldFilters(props: {
       </div>
     </>
   );
+}
+
+const DETAIL_MATCH_MODE_OPTIONS: Array<{ label: string; value: DetailFilterMatchMode }> = [
+  { label: '精确', value: 'exact' },
+  { label: '模糊', value: 'fuzzy' },
+];
+
+function detailFilterSupportsMatchMode(field: DetailFilterField) {
+  return field === 'summary_column' || field === 'remark_column';
 }
 
 function resolveAllSelection(values: string[], options: ValueOption[]) {

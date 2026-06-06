@@ -117,6 +117,7 @@ export function FlowGraphWorkspace(props: FlowGraphWorkspaceProps) {
             onAddDetailFilter={props.onAddDetailFilter}
             onLoadDetailFilterValues={props.onLoadDetailFilterValues}
             onUpdateDetailFilterValues={props.onUpdateDetailFilterValues}
+            onUpdateDetailFilterMatchMode={props.onUpdateDetailFilterMatchMode}
             onRemoveDetailFilter={props.onRemoveDetailFilter}
             directionValues={props.directionValues}
             onDirectionValuesChange={props.onDirectionValuesChange}

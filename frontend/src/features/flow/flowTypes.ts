@@ -80,8 +80,9 @@ export type TargetFilterField = typeof TARGET_FILTER_FIELDS[number]['value'];
 export type TargetFilterState = { field: TargetFilterField; values: string[] };
 export type TargetFilterPayload = { column: string; raw_column?: string; values: string[] };
 export type DetailFilterField = typeof DETAIL_FILTER_FIELDS[number]['value'];
-export type DetailFilterState = { field: DetailFilterField; values: string[] };
-export type DetailFilterPayload = { column: string; raw_column?: string; values: string[] };
+export type DetailFilterMatchMode = 'exact' | 'fuzzy';
+export type DetailFilterState = { field: DetailFilterField; values: string[]; matchMode?: DetailFilterMatchMode };
+export type DetailFilterPayload = { column: string; raw_column?: string; values: string[]; match_mode?: DetailFilterMatchMode };
 
 export type GraphDetailContext = {
   kind: 'cleaned' | 'imported' | 'none';

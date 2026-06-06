@@ -23,6 +23,8 @@ import type {
 
   DetailFilterField,
 
+  DetailFilterMatchMode,
+
   DetailFilterState,
 
   FlowEdgeRow,
@@ -102,6 +104,8 @@ export interface FlowInspectorPanelProps {
   onLoadDetailFilterValues: (field: DetailFilterField, search?: string) => void;
 
   onUpdateDetailFilterValues: (field: DetailFilterField, values: string[]) => void;
+
+  onUpdateDetailFilterMatchMode: (field: DetailFilterField, matchMode: DetailFilterMatchMode) => void;
 
   onRemoveDetailFilter: (field: DetailFilterField) => void;
 
@@ -247,6 +251,8 @@ export function FlowInspectorPanel(props: FlowInspectorPanelProps) {
     onLoadDetailFilterValues,
 
     onUpdateDetailFilterValues,
+
+    onUpdateDetailFilterMatchMode,
 
     onRemoveDetailFilter,
 
@@ -549,6 +555,10 @@ export function FlowInspectorPanel(props: FlowInspectorPanelProps) {
 
 
                       onUpdateDetailFilterValues={onUpdateDetailFilterValues}
+
+
+
+                      onUpdateDetailFilterMatchMode={onUpdateDetailFilterMatchMode}
 
 
 

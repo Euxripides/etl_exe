@@ -50,6 +50,10 @@ import type {
 
 
 
+  DetailFilterMatchMode,
+
+
+
   DetailFilterPayload,
 
 
@@ -487,7 +491,11 @@ export function useFlowFilters(importedDataset: ImportedDataset | null, fieldMap
 
 
 
-  const sourceFilterPayload: SourceFilterPayload[] = sourceFilters
+  const effectiveSourceFilters = sourceFilters.some((filter) => filter.field === 'source_account_column' && filter.values.length)
+    ? sourceFilters.filter((filter) => filter.field === 'source_account_column')
+    : sourceFilters;
+
+  const sourceFilterPayload: SourceFilterPayload[] = effectiveSourceFilters
 
 
 
@@ -512,7 +520,11 @@ export function useFlowFilters(importedDataset: ImportedDataset | null, fieldMap
 
 
 
-  const targetFilterPayload: TargetFilterPayload[] = targetFilters
+  const effectiveTargetFilters = targetFilters.some((filter) => filter.field === 'target_card_column' && filter.values.length)
+    ? targetFilters.filter((filter) => filter.field === 'target_card_column')
+    : targetFilters;
+
+  const targetFilterPayload: TargetFilterPayload[] = effectiveTargetFilters
 
 
 
@@ -550,7 +562,14 @@ export function useFlowFilters(importedDataset: ImportedDataset | null, fieldMap
 
 
 
-      if (config && rawColumn && filter.values.length) items.push({ column: config.normalizedColumn, raw_column: rawColumn, values: filter.values });
+      if (config && rawColumn && filter.values.length) {
+        items.push({
+          column: config.normalizedColumn,
+          raw_column: rawColumn,
+          values: filter.values,
+          match_mode: detailFilterSupportsMatchMode(filter.field) ? (filter.matchMode ?? 'exact') : 'exact',
+        });
+      }
 
 
 
@@ -958,7 +977,7 @@ export function useFlowFilters(importedDataset: ImportedDataset | null, fieldMap
 
 
 
-    setDetailFilters((current) => current.some((item) => item.field === field) ? current : [...current, { field, values: [] }]);
+    setDetailFilters((current) => current.some((item) => item.field === field) ? current : [...current, { field, values: [], matchMode: detailFilterSupportsMatchMode(field) ? 'exact' : undefined }]);
 
 
 
@@ -1006,6 +1025,11 @@ export function useFlowFilters(importedDataset: ImportedDataset | null, fieldMap
 
 
 
+  }
+
+  function updateDetailFilterMatchMode(field: DetailFilterField, matchMode: DetailFilterMatchMode) {
+    if (!detailFilterSupportsMatchMode(field)) return;
+    setDetailFilters((current) => current.map((item) => item.field === field ? { ...item, matchMode } : item));
   }
 
 
@@ -1199,6 +1223,8 @@ export function useFlowFilters(importedDataset: ImportedDataset | null, fieldMap
 
     updateDetailFilterValues,
 
+    updateDetailFilterMatchMode,
+
 
 
     loadDetailFilterValues,
@@ -1213,6 +1239,10 @@ export function useFlowFilters(importedDataset: ImportedDataset | null, fieldMap
 
 
 
+}
+
+function detailFilterSupportsMatchMode(field: DetailFilterField) {
+  return field === 'summary_column' || field === 'remark_column';
 }
 
 

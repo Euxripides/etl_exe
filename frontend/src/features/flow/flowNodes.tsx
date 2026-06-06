@@ -9,12 +9,14 @@ import {
 import { Tag } from 'antd';
 import { GRAPH_LAYER_COLORS, type EntityKind } from './flowTypes';
 
-export function renderFlowNodeLabel(label: string, tags: string[] | null | undefined, kind: EntityKind) {
+export function renderFlowNodeLabel(label: string, tags: string[] | null | undefined, kind: EntityKind, accountNo?: string) {
   const Icon = iconForEntityKind(kind);
+  const title = accountNo ? `${label ? `${label} ` : ''}${accountNo}` : label;
   return (
     <div className={`flow-entity entity-${kind}`}>
       <span className="entity-icon"><Icon /></span>
-      <strong title={label}>{label}</strong>
+      {label && <strong title={title}>{label}</strong>}
+      {accountNo && <code title={title}>{accountNo}</code>}
       {!!tags?.length && <div className="node-tags">{tags.map((tag) => <Tag key={tag}>{tag}</Tag>)}</div>}
     </div>
   );
