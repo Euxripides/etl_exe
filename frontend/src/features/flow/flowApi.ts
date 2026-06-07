@@ -1,5 +1,5 @@
 import { getJson, postJson } from '../../api/client';
-import type { EdgeDetailPayload, FlowFieldMapping, GraphDetailContext, HistoryItem } from './flowTypes';
+import type { EdgeDetailPayload, FlowFieldMapping, GraphDetailContext } from './flowTypes';
 
 type ErrorDetail = {
   detail?: string;
@@ -58,14 +58,6 @@ export function saveMappingRule(columns: string[], mapping: FlowFieldMapping) {
 
 export function buildFlowGraph(sessionId: string, values: Record<string, unknown>) {
   return postJson('/api/flow/build', { session_id: sessionId, ...values }, '生成流向图失败');
-}
-
-export function loadHistoryGraph(jobId: string) {
-  return getJson(`/api/flow/history/${encodeURIComponent(jobId)}`, '历史图谱载入失败');
-}
-
-export function loadHistoryItems() {
-  return getJson<{ items?: HistoryItem[] }>('/api/flow/history', '读取历史记录失败');
 }
 
 export type FlowValueOption = { label: string; value: string };

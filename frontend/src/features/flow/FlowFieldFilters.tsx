@@ -92,7 +92,6 @@ export function FlowFieldFilters(props: {
                 onFocus={() => props.onLoadSourceFilterValues(filter.field)}
                 onSearch={(value) => props.onLoadSourceFilterValues(filter.field, value)}
                 onChange={(values) => props.onUpdateSourceFilterValues(filter.field, resolveAllSelection(splitFilterValues(values), options))}
-                filterOption={false}
               />
               <Button danger size="small" icon={<DeleteOutlined />} onClick={() => props.onRemoveSourceFilter(filter.field)} />
             </div>
@@ -133,7 +132,6 @@ export function FlowFieldFilters(props: {
                 onFocus={() => props.onLoadTargetFilterValues(filter.field)}
                 onSearch={(value) => props.onLoadTargetFilterValues(filter.field, value)}
                 onChange={(values) => props.onUpdateTargetFilterValues(filter.field, resolveAllSelection(splitFilterValues(values), options))}
-                filterOption={false}
               />
               <Button danger size="small" icon={<DeleteOutlined />} onClick={() => props.onRemoveTargetFilter(filter.field)} />
             </div>
@@ -183,7 +181,6 @@ export function FlowFieldFilters(props: {
                 onFocus={() => props.onLoadDetailFilterValues(filter.field)}
                 onSearch={(value) => props.onLoadDetailFilterValues(filter.field, value)}
                 onChange={(values) => props.onUpdateDetailFilterValues(filter.field, resolveAllSelection(splitFilterValues(values), options))}
-                filterOption={false}
               />
               <Button danger size="small" icon={<DeleteOutlined />} onClick={() => props.onRemoveDetailFilter(filter.field)} />
             </div>

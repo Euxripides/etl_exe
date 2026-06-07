@@ -11,7 +11,7 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-//go:embed dist/*
+//go:embed dist
 var embeddedDist embed.FS
 
 func ServeFrontend(r *gin.Engine, rootDir string) {

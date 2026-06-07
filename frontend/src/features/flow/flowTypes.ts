@@ -195,14 +195,6 @@ export type SubjectDetailStats = {
   manualFeatures: string[];
 };
 
-export type HistoryItem = {
-  job_id: string;
-  name: string;
-  size: number;
-  updated_at: number;
-  file_paths?: string[];
-};
-
 export type ImportedDataset = {
   session_id: string;
   rows: number;

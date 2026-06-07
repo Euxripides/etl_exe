@@ -298,6 +298,13 @@
 .subject-link-row .ant-form-item {
   margin-bottom: 0;
 }
+.subject-link-option {
+  max-width: 400px;
+  white-space: normal;
+  word-break: break-all;
+  padding: 4px 0;
+  line-height: 1.4;
+}
 .subject-detail-panel > .ant-btn-dangerous {
   height: 40px;
   margin-top: 4px;

@@ -69,8 +69,33 @@ if (-not (Test-Path -LiteralPath $cfgFile)) {
 }
 Copy-Item -LiteralPath $cfgFile -Destination $cfgDir -Force
 
-foreach ($dir in @("logs", "outputs", "rule_samples", "uploads")) {
+foreach ($dir in @("analysis", "control", "logs", "outputs", "rule_samples", "uploads")) {
     New-Item -ItemType Directory -Path (Join-Path (Join-Path $relDir "data") $dir) -Force | Out-Null
+}
+
+# Copy frontend dist as filesystem fallback (belt-and-suspenders for offline use)
+$frontendDistDir = Join-Path $ProjectRoot "frontend\dist"
+if (Test-Path -LiteralPath $frontendDistDir) {
+    $relDistDir = Join-Path $relDir "dist"
+    New-Item -ItemType Directory -Path $relDistDir -Force | Out-Null
+    Get-ChildItem -LiteralPath $frontendDistDir | Copy-Item -Destination $relDistDir -Recurse -Force
+    Write-Host "Frontend dist filesystem fallback included."
+}
+
+# Copy convenience scripts
+foreach ($script in @("run.bat", "stop.bat")) {
+    $scriptPath = Join-Path $DistDir $script
+    if (Test-Path -LiteralPath $scriptPath) {
+        Copy-Item -LiteralPath $scriptPath -Destination $relDir -Force
+    }
+}
+
+# Copy DuckDB extensions for offline use
+$duckDbExtSource = Join-Path $ProjectRoot "tools\duckdb\extensions"
+if (Test-Path -LiteralPath $duckDbExtSource) {
+    $destExtDir = Join-Path $relDir "tools\duckdb\extensions"
+    Copy-Item -Path (Join-Path $duckDbExtSource "*") -Destination $destExtDir -Recurse -Force
+    Write-Host "DuckDB extensions included."
 }
 
 $readme = Join-Path $ProjectRoot "README.md"

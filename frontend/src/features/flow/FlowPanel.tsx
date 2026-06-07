@@ -85,8 +85,6 @@ export function FlowPanel(props: {
 
   onBuildFilteredGraph: (values: Record<string, unknown> & { source_column?: string; target_column?: string; amount_column?: string; time_column?: string; direction_column?: string }) => Promise<void>;
 
-  onLoadHistory: (jobId: string) => Promise<void>;
-
   selectedNode: Node | null;
   onCloseNodeDetail: () => void;
   tagInput: string;
@@ -237,14 +235,6 @@ export function FlowPanel(props: {
 
     setUploadFiles,
 
-    historyItems,
-
-    setHistoryItems,
-
-    selectedHistory,
-
-    setSelectedHistory,
-
     sourceModalOpen,
 
     setSourceModalOpen,
@@ -350,8 +340,6 @@ export function FlowPanel(props: {
     isTruncated,
 
     exportMenuItems,
-
-    refreshHistory,
 
     exportCurrentGraph,
 
@@ -594,11 +582,6 @@ export function FlowPanel(props: {
         onUploadFilesChange={setUploadFiles}
         onImportData={props.onImportData}
         onImportPaths={props.onImportPaths}
-        historyItems={historyItems}
-        selectedHistory={selectedHistory}
-        onSelectedHistoryChange={setSelectedHistory}
-        onRefreshHistory={refreshHistory}
-        onLoadHistory={props.onLoadHistory}
         onClose={() => setSourceModalOpen(false)}
       />
       <SubjectDetailPanel
@@ -817,7 +800,18 @@ function SubjectConnectionList(props: { name: "outgoingLinks" | "incomingLinks";
           {fields.map((field) => (
             <Space key={field.key} align="start" className="subject-link-row">
               <Form.Item {...field} name={[field.name, "nodeId"]} rules={[{ required: true, message: "请选择主体" }]}>
-                <Select showSearch optionFilterProp="label" placeholder={props.placeholder} options={props.options} />
+                <Select
+                  showSearch
+                  optionFilterProp="label"
+                  placeholder={props.placeholder}
+                  options={props.options}
+                  popupMatchSelectWidth={false}
+                  optionRender={(option) => (
+                    <div className="subject-link-option" title={String(option.label)}>
+                      {String(option.label)}
+                    </div>
+                  )}
+                />
               </Form.Item>
               <Form.Item {...field} name={[field.name, "amount"]}>
                 <InputNumber min={0} precision={2} placeholder="金额" />
@@ -836,13 +830,15 @@ function SubjectConnectionList(props: { name: "outgoingLinks" | "incomingLinks";
 }
 
 function buildSubjectConnectionOptions(nodes: Node[], selectedNode: Node) {
-  const layerId = selectedNode.data?.graphLayerId;
-  const sameLayer = nodes.filter((node) => node.id !== selectedNode.id && String(node.data?.graphLayerId ?? "") === String(layerId ?? ""));
-  const candidates = sameLayer.length ? sameLayer : nodes.filter((node) => node.id !== selectedNode.id);
-  return candidates.map((node) => ({
-    value: node.id,
-    label: nodeDisplayText(node),
-  }));
+  const candidates = nodes.filter((node) => node.id !== selectedNode.id);
+  return candidates.map((node) => {
+    const label = nodeDisplayText(node);
+    const layerLabel = node.data?.graphLayerLabel;
+    return {
+      value: node.id,
+      label: layerLabel && typeof layerLabel === "string" ? `${label}  [${layerLabel}]` : label,
+    };
+  });
 }
 
 function nodeDisplayText(node: Node) {

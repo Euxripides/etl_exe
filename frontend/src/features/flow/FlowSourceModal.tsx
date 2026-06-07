@@ -1,8 +1,7 @@
 import { UploadOutlined } from '@ant-design/icons';
-import { Button, Input, Modal, Select, Upload } from 'antd';
+import { Button, Input, Modal, Upload } from 'antd';
 import type { UploadFile } from 'antd';
 import { useRef, useState } from 'react';
-import type { HistoryItem } from './flowTypes';
 import { filterImportFiles } from './flowImportFiles';
 
 export function FlowSourceModal(props: {
@@ -12,11 +11,6 @@ export function FlowSourceModal(props: {
   onUploadFilesChange: (files: UploadFile[]) => void;
   onImportData: (files: UploadFile[]) => Promise<boolean>;
   onImportPaths: (filePaths: string[]) => Promise<boolean>;
-  historyItems: HistoryItem[];
-  selectedHistory?: string;
-  onSelectedHistoryChange: (jobId?: string) => void;
-  onRefreshHistory: () => void;
-  onLoadHistory: (jobId: string) => Promise<void>;
   onClose: () => void;
 }) {
   const [pathText, setPathText] = useState('');
@@ -130,30 +124,6 @@ export function FlowSourceModal(props: {
                 {pathNames.map((name, i) => <span key={i}>{name}</span>)}
               </div>
             )}
-          </div>
-        </div>
-        <div className="source-card">
-          <strong>历史数据文件</strong>
-          <span>从历史导入结果中选择数据生成图谱。</span>
-          <div className="source-actions">
-            <div className="stacked-actions">
-              <Select
-                allowClear
-                showSearch
-                placeholder="选择历史结果"
-                optionFilterProp="label"
-                value={props.selectedHistory}
-                onDropdownVisibleChange={(open) => open && props.onRefreshHistory()}
-                onChange={props.onSelectedHistoryChange}
-                options={props.historyItems.map((item) => ({
-                  value: item.job_id,
-                  label: `${item.name} · ${new Date(item.updated_at * 1000).toLocaleString('zh-CN')}`,
-                }))}
-              />
-              <Button loading={props.loading} disabled={!props.selectedHistory} onClick={() => props.selectedHistory && props.onLoadHistory(props.selectedHistory).then(() => props.onClose())}>
-                载入历史图谱
-              </Button>
-            </div>
           </div>
         </div>
         <div className="format-hint">

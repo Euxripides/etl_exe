@@ -2269,7 +2269,7 @@ func flowResolveNodeID(account, idNumber, name string) string {
 	if name != "" {
 		return flow.CleanText(name)
 	}
-	return ""
+	return "未知主体"
 }
 
 func previewRows(rows []flow.StandardRow, sourceColumns []string, maxRows int) ([]flow.RawRow, []string) {

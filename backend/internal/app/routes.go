@@ -213,8 +213,6 @@ func RegisterRoutes(r *gin.Engine, cfg *config.Config, ls *license.Store, lic *l
 			protected.POST("/flow/direction-check", h.HandleFlowDirectionCheck)
 			protected.POST("/flow/mapping-rules", h.HandleFlowMappingRules)
 
-			protected.GET("/flow/history", h.HandleFlowHistoryList)
-			protected.GET("/flow/history/:jobId", h.HandleFlowHistoryJob)
 			protected.POST("/license/deactivate", h.DeactivateLicense)
 		}
 	}
@@ -795,73 +793,6 @@ func (h *Handler) SearchSubject(c *gin.Context) {
 	}
 
 	c.JSON(http.StatusOK, gin.H{"subjects": subjects})
-}
-
-// ========== GET /api/flow/history ==========
-
-func (h *Handler) HandleFlowHistoryList(c *gin.Context) {
-	sessions := h.store.List()
-	items := make([]gin.H, 0, len(sessions))
-	for _, fs := range sessions {
-		items = append(items, gin.H{
-			"job_id":     fs.ID,
-			"name":       coalesce(fs.Filename, strings.Join(fs.Files, ", ")),
-			"rows":       fs.TotalRows,
-			"nodes":      fs.Nodes,
-			"edges":      fs.Edges,
-			"file_paths": fs.FilePaths,
-			"created_at": fs.CreatedAt.Format(time.RFC3339),
-			"updated_at": fs.CreatedAt.Unix(),
-		})
-	}
-	c.JSON(http.StatusOK, gin.H{"ok": true, "items": items})
-}
-
-// ========== GET /api/flow/history/:jobId ==========
-
-func (h *Handler) HandleFlowHistoryJob(c *gin.Context) {
-	jobID := c.Param("jobId")
-	session, ok := h.store.Get(jobID)
-	if !ok {
-		c.JSON(http.StatusNotFound, gin.H{"detail": "历史任务不存在"})
-		return
-	}
-
-	result := gin.H{
-		"job_id":     session.ID,
-		"session_id": session.ID,
-		"name":       coalesce(session.Filename, strings.Join(session.Files, ", ")),
-		"files":      session.Files,
-		"file_paths": session.FilePaths,
-		"rows":       session.TotalRows,
-		"columns":    session.Columns,
-		"sample":     session.RawRows,
-		"created_at": session.CreatedAt.Format(time.RFC3339),
-	}
-
-	if len(session.Mapping) > 0 {
-		result["mapping"] = session.Mapping
-		result["mapping_rule"] = gin.H{
-			"signature": flow.ColumnSignature(session.Columns),
-			"mapping":   session.Mapping,
-		}
-	}
-
-	if len(session.Rows) > 0 {
-		graph := flow.BuildFlowGraph(session.Rows, h.cfg.MaxEdges)
-		result["flow_graph"] = graph
-		result["rows"] = len(session.Rows)
-		result["nodes"] = graph.Nodes
-		if graph.Nodes != nil {
-			result["node_count"] = len(graph.Nodes)
-		}
-		result["edges"] = graph.Edges
-		if graph.Edges != nil {
-			result["edge_count"] = len(graph.Edges)
-		}
-	}
-
-	c.JSON(http.StatusOK, result)
 }
 
 // ========== GET /api/flow/edge-detail ==========

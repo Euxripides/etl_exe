@@ -121,36 +121,27 @@ export function useFlowGraph(params: UseFlowGraphParams) {
 
 
 
-    const sortedVisibleEdges = edges
-
-      .filter((edge) => {
-
+    const amountTimeFilteredEdges = edges
+      .filter((edge) => {
         if (getEdgeAmount(edge) < effectiveMinAmount) return false;
-
-        if (timeCutoff && getEdgeTime(edge, 'last') < timeCutoff) return false;
-
-        if (!hasSubjectFilter) return true;
-
-        const matched = chosen.has(edge.source) || chosen.has(edge.target);
-
-        if (matched) {
-
-          connectedNodeIds.add(edge.source);
-
-          connectedNodeIds.add(edge.target);
-
-        }
-
-        return matched;
-
-      })
-
-      .sort((a, b) => getEdgeAmount(b) - getEdgeAmount(a));
-
-    const baseVisibleEdges = renderLimit > 0 ? sortedVisibleEdges.slice(0, renderLimit) : sortedVisibleEdges;
+        if (timeCutoff && getEdgeTime(edge, 'last') < timeCutoff) return false;
+        return true;
+      })
+      .sort((a, b) => getEdgeAmount(b) - getEdgeAmount(a));
+
+    const subjectFilteredEdges = amountTimeFilteredEdges.filter((edge) => {
+      if (!hasSubjectFilter) return true;
+      return chosen.has(edge.source) || chosen.has(edge.target);
+    });
+
+    const baseVisibleEdges = dataPenetrationEnabled && hasSubjectFilter
+      ? amountTimeFilteredEdges
+      : renderLimit > 0
+        ? subjectFilteredEdges.slice(0, renderLimit)
+        : subjectFilteredEdges;
 
     const penetrationState = dataPenetrationEnabled
-      ? buildDataPenetrationState(baseVisibleEdges, expandedPenetrationNodeIds)
+      ? buildDataPenetrationState(baseVisibleEdges, expandedPenetrationNodeIds, hasSubjectFilter ? subjectIds : undefined)
       : undefined;
 
     const edgeCandidates = penetrationState
@@ -422,8 +413,9 @@ export function useFlowGraph(params: UseFlowGraphParams) {
 
 }
 
-function buildDataPenetrationState(edges: ReactFlowEdge[], expandedNodeIds: string[]) {
+function buildDataPenetrationState(edges: ReactFlowEdge[], expandedNodeIds: string[], rootNodeIds?: string[]) {
   const expanded = new Set(expandedNodeIds);
+  const roots = new Set((rootNodeIds ?? []).filter(Boolean));
   const visibleEdgeIds = new Set<string>();
   const canExpandNodeIds = new Set<string>();
   const canCollapseNodeIds = new Set<string>();
@@ -439,24 +431,38 @@ function buildDataPenetrationState(edges: ReactFlowEdge[], expandedNodeIds: stri
     outgoingByNode.set(edge.source, outgoing);
   }
 
-  const rootSources = new Set<string>();
-  for (const source of outgoingByNode.keys()) {
-    if (!incomingByNode.has(source)) rootSources.add(source);
-  }
-
-  if (rootSources.size > 0) {
+  if (roots.size > 0) {
+    let hasRootIncoming = false;
     for (const edge of edges) {
-      if (rootSources.has(edge.source)) visibleEdgeIds.add(edge.id);
+      if (!roots.has(edge.target)) continue;
+      visibleEdgeIds.add(edge.id);
+      hasRootIncoming = true;
+    }
+    if (!hasRootIncoming) {
+      for (const edge of edges) {
+        if (roots.has(edge.source)) visibleEdgeIds.add(edge.id);
+      }
     }
   } else {
-    const earliest = [...edges].sort((a, b) => edgeFirstTime(a) - edgeFirstTime(b))[0];
-    if (earliest) visibleEdgeIds.add(earliest.id);
+    const rootSources = new Set<string>();
+    for (const source of outgoingByNode.keys()) {
+      if (!incomingByNode.has(source)) rootSources.add(source);
+    }
+
+    if (rootSources.size > 0) {
+      for (const edge of edges) {
+        if (rootSources.has(edge.source)) visibleEdgeIds.add(edge.id);
+      }
+    } else {
+      const earliest = [...edges].sort((a, b) => edgeFirstTime(a) - edgeFirstTime(b))[0];
+      if (earliest) visibleEdgeIds.add(earliest.id);
+    }
   }
 
   let changed = true;
   while (changed) {
     changed = false;
-    const visibleIncomingCutoffs = visibleIncomingTimes(edges, visibleEdgeIds);
+    const visibleIncomingCutoffs = earliestVisibleIncomingTimes(edges, visibleEdgeIds);
     for (const edge of edges) {
       if (visibleEdgeIds.has(edge.id) || !expanded.has(edge.source)) continue;
       const cutoff = visibleIncomingCutoffs.get(edge.source) ?? 0;
@@ -466,7 +472,7 @@ function buildDataPenetrationState(edges: ReactFlowEdge[], expandedNodeIds: stri
     }
   }
 
-  const finalIncomingCutoffs = visibleIncomingTimes(edges, visibleEdgeIds);
+  const finalIncomingCutoffs = earliestVisibleIncomingTimes(edges, visibleEdgeIds);
   for (const edge of edges) {
     const cutoff = finalIncomingCutoffs.get(edge.source);
     if (!cutoff || !edgeIsAfter(edge, cutoff)) continue;
@@ -488,11 +494,11 @@ function nodeDisplayText(node: ReactFlowNode) {
   return accountName || accountNo || String(data.entityLabel ?? node.id);
 }
 
-function visibleIncomingTimes(edges: ReactFlowEdge[], visibleEdgeIds: Set<string>) {
+function earliestVisibleIncomingTimes(edges: ReactFlowEdge[], visibleEdgeIds: Set<string>) {
   const incoming = new Map<string, number>();
   for (const edge of edges) {
     if (!visibleEdgeIds.has(edge.id)) continue;
-    const time = edgeLastTime(edge);
+    const time = edgeFirstTime(edge);
     if (!time) continue;
     const current = incoming.get(edge.target) ?? 0;
     if (!current || time < current) incoming.set(edge.target, time);
@@ -504,7 +510,7 @@ function edgeIsAfter(edge: ReactFlowEdge, cutoff: number) {
   if (!cutoff) return true;
   const first = edgeFirstTime(edge);
   const last = edgeLastTime(edge);
-  return first > cutoff || (!first && last > cutoff);
+  return last > cutoff || (!last && first > cutoff);
 }
 
 function edgeFirstTime(edge: ReactFlowEdge) {

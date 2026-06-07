@@ -400,9 +400,13 @@ func duckRowToRawRow(row map[string]interface{}) flow.RawRow {
 			raw[k] = val
 		case float64:
 			raw[k] = strconv.FormatFloat(val, 'f', -1, 64)
+		case nil:
+			raw[k] = ""
 		default:
 			if v != nil {
 				raw[k] = fmt.Sprintf("%v", v)
+			} else {
+				raw[k] = ""
 			}
 		}
 	}
@@ -532,6 +536,41 @@ func (q *duckDBGraphQuery) resolveColumn(column string) string {
 	return ""
 }
 
+func (q *duckDBGraphQuery) resolveFilterColumn(column string) string {
+	column = strings.TrimSpace(column)
+	if column == "" {
+		return ""
+	}
+	switch normalizeRawColumnName(column) {
+	case "付款方账号", "交易账号", "交易方账户", "交易方账号", "交易卡号":
+		return q.resolveColumn(q.sourceAccountCol)
+	case "付款方户名", "交易方户名":
+		return q.resolveColumn(q.sourceCol)
+	case "付款方证件号", "交易方身份证号", "交易方证件号码":
+		return q.resolveColumn(q.sourceIDCol)
+	case "收款方账号", "交易对手账卡号", "对手账卡号", "对手账号":
+		return q.resolveColumn(q.targetAccountCol)
+	case "收款方户名", "对手户名":
+		return q.resolveColumn(q.targetCol)
+	case "收款方证件号", "对手身份证号":
+		return q.resolveColumn(q.targetIDCol)
+	case "交易金额":
+		return q.resolveColumn(q.amountCol)
+	case "交易时间":
+		return q.resolveColumn(q.timeCol)
+	case "收支方向", "收付标志":
+		return q.resolveColumn(q.directionCol)
+	case "交易摘要", "摘要说明", "摘要":
+		return q.resolveColumn(q.summaryCol)
+	case "交易备注", "备注":
+		return q.resolveColumn(q.remarkCol)
+	case "交易流水号":
+		return q.resolveColumn(q.serialCol)
+	default:
+		return q.resolveColumn(column)
+	}
+}
+
 func (q *duckDBGraphQuery) payloadColumn(payload map[string]interface{}, key string) string {
 	value, _ := payload[key].(string)
 	return q.resolveColumn(value)
@@ -604,9 +643,9 @@ func (q *duckDBGraphQuery) coalesceExpr(cols []string) string {
 		}
 	}
 	if len(parts) == 0 {
-		return "''"
+		return "'未知主体'"
 	}
-	return "COALESCE(" + strings.Join(parts, ", ") + ")"
+	return "COALESCE(" + strings.Join(parts, ", ") + ", '未知主体')"
 }
 
 func (q *duckDBGraphQuery) whereClause() string {
@@ -755,15 +794,15 @@ func (q *duckDBGraphQuery) detailFilterPredicates(payload map[string]interface{}
 
 func (q *duckDBGraphQuery) filterEntryExprs(column, rawColumn string, sourceSide bool) []string {
 	var exprs []string
-	addColumn := func(column string) {
-		if resolved := q.resolveColumn(column); resolved != "" {
+	addColumn := func(col string) {
+		if resolved := q.resolveFilterColumn(col); resolved != "" {
 			exprs = append(exprs, q.trimExpr(resolved))
 		}
 	}
 	if column != "" && column != "source" && column != "target" {
 		addColumn(column)
 	}
-	if rawColumn != "" && rawColumn != column {
+	if rawColumn != "" && rawColumn != column && len(exprs) == 0 {
 		addColumn(rawColumn)
 	}
 	if len(exprs) > 0 {
@@ -1517,6 +1556,9 @@ func previewColumnsFromRows(rows []flow.RawRow, sourceColumns []string) []string
 }
 
 func flowNodeLabel(row flow.StandardRow, nodeID string) string {
+	if nodeID == "未知主体" {
+		return "未知主体"
+	}
 	if row.PayerAccount != "" && flow.CleanText(row.PayerAccount) == nodeID {
 		return row.PayerName
 	}

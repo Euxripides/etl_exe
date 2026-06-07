@@ -388,8 +388,8 @@ func TestBuildFlowGraph_SelfLoop(t *testing.T) {
 	}
 
 	graph := BuildFlowGraph(rows, 100)
-	if len(graph.Nodes) != 2 {
-		t.Errorf("期望2个节点(A001, B001), 实际 %d (自环和空ID行被过滤)", len(graph.Nodes))
+	if len(graph.Nodes) != 4 {
+		t.Errorf("期望4个节点(A001, B001, B002, 未知主体), 实际 %d (自环被过滤, 空ID转为未知主体)", len(graph.Nodes))
 	}
 }
 

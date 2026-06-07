@@ -11,7 +11,6 @@ import type {
   GraphDetailContext,
   GraphExportFormat,
   GraphLayer,
-  HistoryItem,
   LineType,
   TimeWindow,
 } from "./flowTypes";
@@ -31,7 +30,7 @@ import {
 } from "./flowExport";
 import { aggregateRowsByDate } from "./flowAggregation";
 import { buildSubjectDetailStats } from "./flowSubject";
-import { loadHistoryItems, loadEdgeDetail as requestEdgeDetail } from "./flowApi";
+import { loadEdgeDetail as requestEdgeDetail } from "./flowApi";
 import { useFlowGraph } from "./useFlowGraph";
 import { findReciprocalPairKeys } from "./flowEdges";
 
@@ -57,8 +56,6 @@ export function useFlowPanelState(props: UseFlowPanelStateProps) {
   const [pathSource, setPathSource] = useState<string>();
   const [pathTarget, setPathTarget] = useState<string>();
   const [uploadFiles, setUploadFiles] = useState<UploadFile[]>([]);
-  const [historyItems, setHistoryItems] = useState<HistoryItem[]>([]);
-  const [selectedHistory, setSelectedHistory] = useState<string>();
   const [sourceModalOpen, setSourceModalOpen] = useState(false);
   const [inspectorOpen, setInspectorOpen] = useState(true);
   const [lineType, setLineType] = useState<LineType>("straight");
@@ -210,6 +207,10 @@ export function useFlowPanelState(props: UseFlowPanelStateProps) {
     setMinAmount((value) => Math.min(value, maxAmount || 0));
   }, [maxAmount, subjectOptions]);
 
+  useEffect(() => {
+    setExpandedPenetrationNodeIds([]);
+  }, [subjectIds]);
+
   const selectedEdges = useMemo(
     () =>
       selectedEdgeIds
@@ -253,16 +254,6 @@ export function useFlowPanelState(props: UseFlowPanelStateProps) {
     ],
     [],
   );
-
-  function refreshHistory() {
-    loadHistoryItems()
-      .then(({ payload }) => setHistoryItems(payload.items ?? []))
-      .catch(() => setHistoryItems([]));
-  }
-
-  useEffect(() => {
-    refreshHistory();
-  }, []);
 
   useEffect(() => {
     setSelectedGraphLayerIds((current) =>
@@ -492,10 +483,6 @@ export function useFlowPanelState(props: UseFlowPanelStateProps) {
     setPathTarget,
     uploadFiles,
     setUploadFiles,
-    historyItems,
-    setHistoryItems,
-    selectedHistory,
-    setSelectedHistory,
     sourceModalOpen,
     setSourceModalOpen,
     inspectorOpen,
@@ -556,7 +543,6 @@ export function useFlowPanelState(props: UseFlowPanelStateProps) {
     isTruncated,
     exportMenuItems,
     // handlers
-    refreshHistory,
     exportCurrentGraph,
     handleEdgeClick,
     handleNodeClick,

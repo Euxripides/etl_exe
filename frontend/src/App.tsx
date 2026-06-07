@@ -271,7 +271,6 @@ function MainApp() {
           onImportPaths={flowOps.importFlowDataFromPaths}
           onOpenMapping={() => modals.setMappingModalOpen(true)}
           onBuildFilteredGraph={flowOps.buildFilteredGraph}
-          onLoadHistory={flowOps.loadHistoryGraph}
           selectedNode={flowOps.selectedNode}
           onCloseNodeDetail={() => flowOps.setSelectedNode(null)}
           tagInput={flowOps.tagInput}

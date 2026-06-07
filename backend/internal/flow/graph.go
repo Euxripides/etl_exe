@@ -179,10 +179,13 @@ func resolveNodeID(account, idNumber, name string) string {
 	if name != "" {
 		return CleanText(name)
 	}
-	return ""
+	return "未知主体"
 }
 
 func getLabel(row StandardRow, nodeID string) string {
+	if nodeID == "未知主体" {
+		return "未知主体"
+	}
 	if row.PayerAccount != "" && CleanText(row.PayerAccount) == nodeID {
 		return row.PayerName
 	}

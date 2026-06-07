@@ -442,14 +442,6 @@ import {
 
 
 
-  loadHistoryGraph as requestHistoryGraph,
-
-
-
-
-
-
-
   loadUnknownDirectionValues,
 
 
@@ -1937,7 +1929,7 @@ export function useFlowOperations(options: UseFlowOperationsOptions) {
         const resp = await fetch(`/api/flow/import-progress/${sessionId}`, { signal: AbortSignal.timeout(5000) });
         const data = await resp.json();
         if (data.status === "not_found") {
-          throw new Error("导入进度已失效，请从历史数据文件载入或重新导入");
+          throw new Error("导入进度已失效，请重新导入");
         }
         if (data.status === "error") {
           throw new Error(data.error || "解析数据失败");
@@ -2952,110 +2944,6 @@ export function useFlowOperations(options: UseFlowOperationsOptions) {
 
 
       message.error(error instanceof Error ? error.message : "生成流向图失败");
-
-
-
-
-    } finally { setFlowLoading(false); }
-
-
-
-
-
-
-
-  }
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-  async function loadHistoryGraph(jobId: string) {
-
-
-
-
-
-
-
-    setFlowLoading(true);
-
-
-
-
-
-
-
-    try {
-
-
-
-
-
-
-
-      const { response, payload } = await requestHistoryGraph(jobId);
-
-
-
-
-
-
-
-      if (!response.ok) throw new Error(payload.detail || "历史图谱加载失败");
-
-      if (Array.isArray((payload as any).file_paths) && (payload as any).file_paths.length > 0) {
-        const needsMapping = await importFlowDataFromPaths((payload as any).file_paths);
-        if (needsMapping) setMappingModalOpen(true);
-        return;
-      }
-
-
-
-
-      if (payload.flow_graph) {
-        applyFlowGraph(normalizeFlowGraphPayload(payload), { label: payload.name, rows: payload.rows, detailContext: { kind: "cleaned", jobId } });
-      } else if (payload.session_id) {
-        const dataset = payload as ImportedDataset;
-        const savedMapping = dataset.mapping_rule?.mapping;
-        setImportedDataset(dataset);
-        setFieldMapping(savedMapping ? sanitizeFlowMapping(savedMapping, dataset.columns ?? []) : autoFlowMapping(dataset.columns ?? []));
-        setFlowBuildStatus({ visible: false, status: "normal", text: "" });
-        message.info("已加载历史数据，请确认字段后生成图谱");
-      } else {
-        throw new Error("历史图谱数据结构不完整");
-      }
-
-
-
-
-
-
-
-      message.success("已加载历史数据 " + (payload.name ?? jobId));
-
-
-
-
-    } catch (error) {
-
-
-
-
-
-
-
-      message.error(error instanceof Error ? error.message : "历史图谱加载失败");
 
 
 
@@ -4099,7 +3987,7 @@ export function useFlowOperations(options: UseFlowOperationsOptions) {
 
 
 
-    loadHistoryGraph, addManualNode, createManualNode,
+    addManualNode, createManualNode,
 
 
 
